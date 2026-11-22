@@ -9,9 +9,12 @@
 #include "freertos/task.h"
 #include "protocol.h"
 #include <math.h>
+#include <stdatomic.h>
 
 static portMUX_TYPE guard = portMUX_INITIALIZER_UNLOCKED;
 static bool bluetooth_owner;
+static uint32_t stop_generation;
+static atomic_bool pending_stop;
 static SemaphoreHandle_t command_mutex;
 void control_init(void)
 {
@@ -41,11 +44,32 @@ bool control_bluetooth(void)
 void control_stop(void)
 {
     portENTER_CRITICAL(&guard);
+    bool auto_was_enabled = angle.automatic;
     angle.enabled = false;
+    angle.automatic = false;
+    angle.recovering = false;
+    angle.waiting_for_fft = false;
     angle.velocity = 0;
+    ++stop_generation;
     portEXIT_CRITICAL(&guard);
     emg_control_disable();
     controller_inhibit(true);
+    if (auto_was_enabled) {
+        emg_resend_parameters(0, 0);
+        emg_resend_parameters(1, 0);
+    }
+}
+
+void control_queue_stop(void)
+{
+    atomic_store(&pending_stop, true);
+}
+
+void control_service_stop(void)
+{
+    if (atomic_exchange(&pending_stop, false)) {
+        control_stop();
+    }
 }
 
 uint8_t control_handoff(bool bluetooth)
@@ -136,17 +160,25 @@ void angle_reset(void)
     portEXIT_CRITICAL(&guard);
 }
 
-uint8_t angle_enable(bool enabled)
+uint32_t control_stop_token(void)
 {
-    if (!enabled) {
-        control_stop();
-        return STATUS_OK;
-    }
+    portENTER_CRITICAL(&guard);
+    uint32_t token = stop_generation;
+    portEXIT_CRITICAL(&guard);
+    return token;
+}
+
+static uint8_t enable_position(bool automatic, uint8_t slot, uint32_t revision, float maximum,
+                               uint32_t start_generation)
+{
     motor_feedback feedback = controller_feedback();
     controller_status_t motor = controller_status();
     angle_state state = angle_snapshot();
-    if (!state.calibrated || !motor.ready || motor.fault) {
+    if (!state.calibrated || state.enabled || !motor.ready || motor.fault) {
         return STATUS_NOT_READY;
+    }
+    if (start_generation != control_stop_token() || atomic_load(&pending_stop)) {
+        return STATUS_CANCELLED;
     }
     if (!feedback.valid || (uint64_t)esp_timer_get_time() - feedback.time_us >= 100000) {
         controller_inhibit(false);
@@ -158,29 +190,58 @@ uint8_t angle_enable(bool enabled)
                 break;
             }
         }
-        control_stop();
+        controller_request_output(false, 0);
         motor = controller_status();
         if (!feedback.valid || (uint64_t)esp_timer_get_time() - feedback.time_us >= 100000 ||
             motor.fault) {
+            controller_inhibit(true);
             return STATUS_NOT_READY;
         }
     }
-    state = angle_snapshot();
-    float measured =
-        ((state.encoder_initialized ? state.unwrapped_encoder : feedback.position_rad) -
-         state.zero) *
-        57.295779513f * state.config.direction / state.config.ratio;
-    if (measured < state.config.minimum || measured > state.config.maximum) {
-        return STATUS_INVALID;
+    if (!automatic) {
+        emg_control_disable();
     }
-    emg_control_disable();
     portENTER_CRITICAL(&guard);
+    if (start_generation != stop_generation) {
+        portEXIT_CRITICAL(&guard);
+        return STATUS_CANCELLED;
+    }
+    float unused;
+    angle_math_step(&angle, feedback.position_rad, feedback.velocity_rad_s, true, &unused);
+    float low = bluetooth_owner ? 0 : angle.config.minimum;
+    float high = automatic || bluetooth_owner ? maximum : angle.config.maximum;
     angle.enabled = true;
-    angle.target = angle.measured = measured;
+    angle.automatic = automatic;
+    angle.waiting_for_fft = false;
+    angle.mobile_limits = bluetooth_owner;
+    angle.profile_slot = slot;
+    angle.profile_revision = revision;
+    angle.automatic_maximum = maximum;
+    angle.target = fminf(high, fmaxf(low, angle.measured));
+    angle.recovering = angle.target != angle.measured;
+    angle.recovery_finished = (uint64_t)esp_timer_get_time();
     angle.velocity = 0;
     portEXIT_CRITICAL(&guard);
     controller_inhibit(false);
+    if (start_generation != control_stop_token() || atomic_load(&pending_stop)) {
+        control_stop();
+        return STATUS_CANCELLED;
+    }
     return STATUS_OK;
+}
+
+uint8_t angle_enable(bool enabled)
+{
+    if (!enabled) {
+        control_stop();
+        return STATUS_OK;
+    }
+    return enable_position(false, 0, 0, 120, control_stop_token());
+}
+
+uint8_t angle_enable_profile(uint8_t slot, uint32_t revision, float maximum, uint32_t token)
+{
+    return enable_position(true, slot, revision, maximum, token);
 }
 
 uint8_t angle_target(float target)
@@ -189,19 +250,35 @@ uint8_t angle_target(float target)
         return STATUS_INVALID;
     }
     portENTER_CRITICAL(&guard);
-    if (!angle.enabled) {
+    if (!angle.enabled || angle.automatic || angle.recovering) {
         portEXIT_CRITICAL(&guard);
         return STATUS_NOT_READY;
     }
-    angle.target = fminf(angle.config.maximum, fmaxf(angle.config.minimum, target));
+    float low = angle.mobile_limits ? 0 : angle.config.minimum;
+    float high = angle.mobile_limits ? 120 : angle.config.maximum;
+    angle.target = fminf(high, fmaxf(low, target));
     portEXIT_CRITICAL(&guard);
     return STATUS_OK;
 }
 
 bool angle_output(float encoder, float measured_velocity, bool fresh, float *velocity)
 {
+    uint64_t now = (uint64_t)esp_timer_get_time();
+    angle_state state = angle_snapshot();
+    emg_profile_decision decision =
+        state.enabled && state.automatic ? emg_profile_latest() : (emg_profile_decision){0};
     portENTER_CRITICAL(&guard);
+    bool recovering = angle.recovering;
+    if (angle.enabled && angle.automatic && fresh && !recovering &&
+        state.profile_revision == angle.profile_revision &&
+        state.profile_slot == angle.profile_slot) {
+        angle_math_auto_target(&angle, decision.valid,
+                               decision.published_us > angle.recovery_finished, decision.velocity);
+    }
     bool enabled = angle_math_step(&angle, encoder, measured_velocity, fresh, velocity);
+    if (recovering && !angle.recovering) {
+        angle.recovery_finished = now;
+    }
     portEXIT_CRITICAL(&guard);
     return enabled;
 }
@@ -218,13 +295,16 @@ uint8_t control_ble_command(uint8_t operation, const uint8_t *p, size_t n)
     angle_config c = angle_snapshot().config;
     switch (operation) {
     case 1:
-        return n ? STATUS_INVALID : angle_calibrate();
+        return n ? STATUS_INVALID : angle_snapshot().enabled ? STATUS_NOT_READY : angle_calibrate();
     case 2:
         if (n != 8) {
             return STATUS_INVALID;
         }
-        c.minimum = read_float(p);
-        c.maximum = read_float(p + 4);
+        c.minimum = 0;
+        c.maximum = 120;
+        if (read_float(p) != c.minimum || read_float(p + 4) != c.maximum) {
+            return STATUS_INVALID;
+        }
         return angle_configure(&c);
     case 3:
         if (n != 5) {

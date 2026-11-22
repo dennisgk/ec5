@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 eframe = { version = "=0.33.3", default-features = false, features = ["wgpu", "default_fonts"] }
+egui_plot = "=0.34.1"
 btleplug = "0.11.8"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 futures = "0.3"

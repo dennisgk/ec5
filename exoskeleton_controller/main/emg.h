@@ -68,6 +68,15 @@ typedef struct {
     float low, high;
 } ignore_range;
 typedef struct {
+    bool valid;
+    float velocity;
+    uint64_t published_us;
+} emg_profile_decision;
+
+uint8_t emg_profile_apply(unsigned board, board_config hardware, processing_config processing,
+                          emg_detection_config curve, const ignore_range *ranges, unsigned count);
+emg_profile_decision emg_profile_latest(void);
+typedef struct {
     board_config boards[2];
     processing_config processing[2];
     emg_detection_config curves[2];

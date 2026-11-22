@@ -173,7 +173,7 @@ static void accept_command(char session, uint32_t id, const uint8_t *p, size_t n
                 (n == 1 && p[0] == CMD_RETRY_MOTOR_CAN);
     if (stop) {
         atomic_store(&stop_id, id);
-        controller_inhibit(true);
+        control_stop();
     }
     BaseType_t queued = stop ? xQueueSendToFront(commands, &job, 0) : xQueueSend(commands, &job, 0);
     if (queued != pdTRUE) {

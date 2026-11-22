@@ -1,8 +1,8 @@
 # BrachiFlex EC5
 
-Rust egui/wgpu BLE application for Windows and iPhone. Connect, Config,
-Angle Control, Auto, and Signals are the five pages. Config, Auto, and Signals
-are intentionally empty. Only Angle Control commands the arm in this version.
+Rust egui/wgpu BLE application for Windows and iPhone. Config edits SD-backed
+EMG profiles, Angle Control sets a position, Auto moves and holds using the
+selected profile, and Signals displays onboard telemetry.
 
 ## Windows
 
@@ -18,7 +18,7 @@ automatic connection or automatic motor enable. Identity filtering prevents
 accidental device selection; it is not cryptographic authentication.
 
 In Angle Control, stop hold before applying settings. Set the motor turns per
-elbow turn, direction, and elbow limits. Calibrate at the position you designate
+elbow turn and direction. Limits are 0–120°. Calibrate at the position you designate
 0°, then Enable hold. Drag in the arm view to point the forearm toward the
 mouse/finger's intersection with its rotation plane. The view is rotated so the
 lower brace points down at 0°. The model and cyan needle follow reported encoder
@@ -27,7 +27,18 @@ the surface under the pointer and the grabbed point on the moving model.
 Calibration/enable
 may briefly enable the motor at zero speed to obtain fresh encoder feedback.
 The firmware computes position control at 100 Hz; touch/mouse targets are
-coalesced at up to 20 Hz. No raw EMG or FFT data is streamed over BLE.
+coalesced at up to 20 Hz.
+
+In Config, save a named Single EMG profile to the ESP32's SD card. In Auto,
+choose a saved profile, calibrate, then enable. An out-of-range start returns
+to the nearest bound before accepting EMG movement. Use Stop before switching
+motor modes. Saving edits to a running profile takes effect the next time it
+is enabled.
+
+In Signals, choose a profile to preview with the motor stopped, or use the
+locked running profile in Auto. Angle Control disables Signals. Select the
+plots and enable streaming. The ESP32 computes all signal and motor results.
+Plot telemetry may be decimated or skipped when the BLE link is busy.
 
 Controls use 18-point text and at least 48-point interaction heights on Windows
 and iPhone. Angle settings include Fast/Gentle presets and custom gain, speed,
@@ -38,13 +49,13 @@ the firmware reduces requested speed near the target to brake.
 Existing SD profiles keep their saved response values. To update one, select
 Fast, Apply angle settings, then save autoconfig from the updated USB app.
 
-Disconnecting or backgrounding the phone does **not** stop hold. USB remains
+Angle Control and Auto continue onboard after disconnection. USB remains
 available for settings and for **Disable Bluetooth control**, which stops motion
 and returns ownership to USB. Stop also remains available from either app.
 CAN faults and stale motor feedback still inhibit output. After a reboot,
 Angle Control must be recalibrated and enabled again.
 
-The arm is the strap-free, optimized GLB in `assets/`. The original and edited
+The shared arm model omits the straps, battery and battery connector. The original and edited
 Blender working copies and exporter live in the parent EC5 `work/` directory;
 they are not required to build this repository. The fixed and moving assemblies
 and elbow pivot are retained as named nodes. Rendering uses DirectX 12 on

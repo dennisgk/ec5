@@ -6,7 +6,10 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "host/ble_att.h"
 #include "host/ble_hs.h"
+#include "mobile_control.h"
+#include "mobile_stream.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "protocol.h"
@@ -23,7 +26,8 @@
 static const ble_uuid128_t service_uuid = UUID(0x00), identity_uuid = UUID(0x01),
                            command_uuid = UUID(0x02), result_uuid = UUID(0x03),
                            state_uuid = UUID(0x04), mechanics_uuid = UUID(0x05),
-                           dynamics_uuid = UUID(0x06);
+                           dynamics_uuid = UUID(0x06), mode_uuid = UUID(0x07),
+                           stream_uuid = UUID(0x08);
 typedef struct {
     uint16_t connection;
     unsigned generation;
@@ -34,10 +38,12 @@ static TaskHandle_t worker_handle;
 static atomic_bool available, synced, advertise_requested;
 static atomic_int connection = BLE_HS_CONN_HANDLE_NONE;
 static atomic_uint generation, last_error, queue_full, notification_failures;
-static atomic_bool result_subscribed, state_subscribed;
+static atomic_uint latest_received_id;
+static atomic_bool result_subscribed, state_subscribed, mode_subscribed, stream_subscribed;
 static uint8_t address_type, identity[8], state_bytes[20];
 static uint8_t settings_bytes[32];
-static uint16_t result_handle, state_handle;
+static uint8_t mode_bytes[20] = {1};
+static uint16_t result_handle, state_handle, mode_handle, stream_handle;
 static portMUX_TYPE snapshot_guard = portMUX_INITIALIZER_UNLOCKED;
 
 static int gap_event(struct ble_gap_event *event, void *arg)
@@ -47,6 +53,9 @@ static int gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_CONNECT:
         atomic_store(&result_subscribed, false);
         atomic_store(&state_subscribed, false);
+        atomic_store(&mode_subscribed, false);
+        atomic_store(&stream_subscribed, false);
+        atomic_store(&latest_received_id, 0);
         atomic_fetch_add(&generation, 1);
         atomic_store(&connection, event->connect.status == 0 ? event->connect.conn_handle
                                                              : BLE_HS_CONN_HANDLE_NONE);
@@ -66,6 +75,12 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         if (event->subscribe.attr_handle == state_handle) {
             atomic_store(&state_subscribed, event->subscribe.cur_notify);
         }
+        if (event->subscribe.attr_handle == mode_handle) {
+            atomic_store(&mode_subscribed, event->subscribe.cur_notify);
+        }
+        if (event->subscribe.attr_handle == stream_handle) {
+            atomic_store(&stream_subscribed, event->subscribe.cur_notify);
+        }
         break;
     default:
         break;
@@ -84,10 +99,10 @@ static int access_characteristic(uint16_t handle, uint16_t attribute,
                        ? BLE_ATT_ERR_INSUFFICIENT_RES
                        : 0;
         }
-        if (kind == 4) {
+        if (kind == 4 || kind == 7) {
             uint8_t bytes[20];
             portENTER_CRITICAL(&snapshot_guard);
-            memcpy(bytes, state_bytes, sizeof(bytes));
+            memcpy(bytes, kind == 4 ? state_bytes : mode_bytes, sizeof(bytes));
             portEXIT_CRITICAL(&snapshot_guard);
             return os_mbuf_append(context->om, bytes, sizeof(bytes)) ? BLE_ATT_ERR_INSUFFICIENT_RES
                                                                      : 0;
@@ -114,9 +129,18 @@ static int access_characteristic(uint16_t handle, uint16_t attribute,
     if (os_mbuf_copydata(context->om, 0, size, job.bytes) || job.bytes[0] != 1) {
         return BLE_ATT_ERR_UNLIKELY;
     }
-    if (xQueueSend(requests, &job, 0) != pdTRUE) {
+    unsigned id = read_u16(job.bytes + 2);
+    bool stop = size == 4 && job.bytes[1] == 7 && id > atomic_load(&latest_received_id);
+    if (stop) {
+        control_queue_stop();
+    }
+    BaseType_t queued = stop ? xQueueSendToFront(requests, &job, 0) : xQueueSend(requests, &job, 0);
+    if (queued != pdTRUE) {
         atomic_fetch_add(&queue_full, 1);
         return BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    if (id > atomic_load(&latest_received_id)) {
+        atomic_store(&latest_received_id, id);
     }
     return 0;
 }
@@ -151,6 +175,16 @@ static const struct ble_gatt_svc_def services[] = {
                                       .access_cb = access_characteristic,
                                       .arg = (void *)6,
                                       .flags = BLE_GATT_CHR_F_READ},
+                                     {.uuid = &mode_uuid.u,
+                                      .access_cb = access_characteristic,
+                                      .arg = (void *)7,
+                                      .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+                                      .val_handle = &mode_handle},
+                                     {.uuid = &stream_uuid.u,
+                                      .access_cb = access_characteristic,
+                                      .arg = (void *)8,
+                                      .flags = BLE_GATT_CHR_F_NOTIFY,
+                                      .val_handle = &stream_handle},
                                      {0}}},
     {0}};
 
@@ -163,6 +197,7 @@ static void on_reset(int reason)
 }
 static void on_sync(void)
 {
+    ble_att_set_preferred_mtu(247);
     int error = ble_hs_id_infer_auto(0, &address_type);
     atomic_store(&synced, error == 0);
     if (error) {
@@ -176,22 +211,26 @@ static void host_task(void *unused)
     atomic_store(&available, false);
     vTaskDelete(NULL);
 }
-static void notify(uint16_t handle, const void *bytes, size_t size)
+static bool notify(uint16_t handle, const void *bytes, size_t size)
 {
     int peer = atomic_load(&connection);
     if (peer == BLE_HS_CONN_HANDLE_NONE) {
-        return;
+        return false;
     }
     if (handle == result_handle && !atomic_load(&result_subscribed)) {
-        return;
+        return false;
     }
     if (handle == state_handle && !atomic_load(&state_subscribed)) {
-        return;
+        return false;
+    }
+    if ((handle == mode_handle && !atomic_load(&mode_subscribed)) ||
+        (handle == stream_handle && !atomic_load(&stream_subscribed))) {
+        return false;
     }
     struct os_mbuf *buffer = ble_hs_mbuf_from_flat(bytes, size);
     if (!buffer) {
         atomic_fetch_add(&notification_failures, 1);
-        return;
+        return false;
     }
     // NimBLE consumes the mbuf even on error. Never retry or leak it here.
     int error = ble_gatts_notify_custom((uint16_t)peer, handle, buffer);
@@ -199,6 +238,7 @@ static void notify(uint16_t handle, const void *bytes, size_t size)
         atomic_fetch_add(&notification_failures, 1);
         atomic_store(&last_error, error);
     }
+    return error == 0;
 }
 static void update_advertising(void)
 {
@@ -245,15 +285,24 @@ static void worker(void *unused)
 {
     (void)unused;
     uint32_t sequence = 0;
-    unsigned cached_generation = 0;
+    unsigned cached_generation = 0, previous_generation = 0;
     uint16_t previous_id = 0;
-    uint8_t previous[20] = {0}, result[5] = {1};
+    uint8_t previous[20] = {0}, result[20] = {1};
+    size_t result_size = 5;
     size_t previous_size = 0;
+    TickType_t last_snapshot = 0;
+    TickType_t last_mode = 0, backoff_until = 0;
     while (true) {
         update_advertising();
+        unsigned current_generation = atomic_load(&generation);
+        if (current_generation != previous_generation) {
+            mobile_control_disconnected();
+            previous_generation = current_generation;
+        }
         ble_job job;
-        if (xQueueReceive(requests, &job, pdMS_TO_TICKS(control_bluetooth() ? 50 : 250)) ==
-                pdTRUE &&
+        bool streaming = atomic_load(&stream_subscribed) && mobile_stream_mask() &&
+                         atomic_load(&connection) != BLE_HS_CONN_HANDLE_NONE;
+        if (xQueueReceive(requests, &job, pdMS_TO_TICKS(streaming ? 5 : 50)) == pdTRUE &&
             job.generation == atomic_load(&generation) &&
             job.connection == atomic_load(&connection)) {
             uint16_t id = read_u16(job.bytes + 2);
@@ -268,12 +317,15 @@ static void worker(void *unused)
                 notify(result_handle, error, sizeof(error));
             } else {
                 if (!duplicate) {
+                    size_t body = 0;
                     control_command_lock();
                     uint8_t status =
                         job.generation == atomic_load(&generation)
-                            ? control_ble_command(job.bytes[1], job.bytes + 4, job.size - 4)
+                            ? mobile_command(job.bytes[1], job.bytes + 4, job.size - 4,
+                                             ble_att_mtu(job.connection), result + 5, &body)
                             : STATUS_CANCELLED;
                     control_command_unlock();
+                    result_size = 5 + body;
                     result[1] = job.bytes[1];
                     result[2] = job.bytes[2];
                     result[3] = job.bytes[3];
@@ -284,13 +336,20 @@ static void worker(void *unused)
                     memcpy(previous, job.bytes, job.size);
                 }
                 if (job.generation == atomic_load(&generation)) {
-                    notify(result_handle, result, sizeof(result));
+                    for (unsigned retry = 0; retry < 3; ++retry) {
+                        if (notify(result_handle, result, result_size) ||
+                            job.generation != atomic_load(&generation)) {
+                            break;
+                        }
+                        vTaskDelay(pdMS_TO_TICKS(10));
+                    }
                 }
             }
         }
         angle_state a = angle_snapshot();
         controller_status_t motor = controller_status();
-        uint8_t bytes[20] = {1, control_bluetooth(), (a.enabled ? 1 : 0) | (a.calibrated ? 2 : 0),
+        uint8_t bytes[20] = {1, control_bluetooth(),
+                             (a.enabled && !a.automatic ? 1 : 0) | (a.calibrated ? 2 : 0),
                              motor.fault ? 1 : 0};
         uint8_t *out = bytes + 4;
         write_float(&out, a.measured);
@@ -305,11 +364,40 @@ static void worker(void *unused)
         for (unsigned i = 0; i < 8; ++i) {
             write_float(&out, fields[i]);
         }
+        uint8_t mode[20];
+        mobile_control_state(mode);
         portENTER_CRITICAL(&snapshot_guard);
+        bool mode_changed = memcmp(mode_bytes, mode, sizeof(mode)) != 0;
         memcpy(state_bytes, bytes, sizeof(bytes));
         memcpy(settings_bytes, settings, sizeof(settings));
+        memcpy(mode_bytes, mode, sizeof(mode));
         portEXIT_CRITICAL(&snapshot_guard);
-        notify(state_handle, bytes, sizeof(bytes));
+        TickType_t now = xTaskGetTickCount();
+        if (mode_changed || now - last_snapshot >= pdMS_TO_TICKS(50)) {
+            last_snapshot = now;
+            notify(state_handle, bytes, sizeof(bytes));
+            if (mode_changed || now - last_mode >= pdMS_TO_TICKS(500)) {
+                last_mode = now;
+                notify(mode_handle, mode, sizeof(mode));
+            }
+        }
+        if (streaming && current_generation == atomic_load(&generation) &&
+            (int32_t)(now - backoff_until) >= 0) {
+            mobile_stream_encoder();
+            uint8_t packet[244];
+            unsigned mtu = ble_att_mtu(atomic_load(&connection));
+            size_t capacity = mtu >= 3 ? mtu - 3 : 0;
+            if (capacity > sizeof(packet)) {
+                capacity = sizeof(packet);
+            }
+            if (!uxQueueMessagesWaiting(requests)) {
+                size_t size = mobile_stream_next(packet, capacity);
+                if (size && !notify(stream_handle, packet, size)) {
+                    mobile_stream_drop();
+                    backoff_until = now + pdMS_TO_TICKS(30);
+                }
+            }
+        }
     }
 }
 
@@ -352,7 +440,7 @@ void ble_control_init(void)
     }
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
-    if (xTaskCreate(worker, "ble_control", 4096, NULL, 5, &worker_handle) != pdPASS) {
+    if (xTaskCreate(worker, "ble_control", 6144, NULL, 5, &worker_handle) != pdPASS) {
         atomic_store(&last_error, STATUS_INTERNAL);
         nimble_port_deinit();
         return;

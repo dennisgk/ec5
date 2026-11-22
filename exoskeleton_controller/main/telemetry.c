@@ -1,5 +1,6 @@
 #include "telemetry.h"
 #include "esp_timer.h"
+#include "mobile_stream.h"
 #include "serial_frame.h"
 #include "serial_transport.h"
 #include <stdatomic.h>
@@ -60,6 +61,9 @@ void telemetry_append(unsigned stream, const void *record, unsigned size, uint32
 {
     if (stream >= TELEMETRY_STREAMS || size != telemetry_sizes[stream]) {
         return;
+    }
+    if (stream < 8) {
+        mobile_stream_record(stream, record, revision);
     }
     stage *s = &stages[stream];
     if (s->epoch != revision) {

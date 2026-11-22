@@ -527,6 +527,7 @@ static void motor_task(void *argument)
                 fail(5, "TWAI not running / bus-off");
             }
             uint64_t now = esp_timer_get_time();
+            control_service_stop();
             emg_motor_output automatic = emg_control_output();
             lock();
             bool request_source = automatic.selected ? automatic.valid && automatic.detected &&

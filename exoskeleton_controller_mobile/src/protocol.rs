@@ -6,6 +6,67 @@ pub const RESULT: Uuid = uuid!("7c38a103-e82d-4ec1-a271-f2186a40c005");
 pub const STATE: Uuid = uuid!("7c38a104-e82d-4ec1-a271-f2186a40c005");
 pub const MECHANICS: Uuid = uuid!("7c38a105-e82d-4ec1-a271-f2186a40c005");
 pub const DYNAMICS: Uuid = uuid!("7c38a106-e82d-4ec1-a271-f2186a40c005");
+pub const MODE: Uuid = uuid!("7c38a107-e82d-4ec1-a271-f2186a40c005");
+pub const STREAM: Uuid = uuid!("7c38a108-e82d-4ec1-a271-f2186a40c005");
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Stopped,
+    Angle,
+    Auto,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Runtime {
+    pub mode: Mode,
+    pub slot: u8,
+    pub recovering: bool,
+    pub waiting_for_fft: bool,
+    pub revision: u32,
+    pub epoch: u16,
+    pub mask: u8,
+    pub board: u8,
+    pub applied_high_pass: f32,
+    pub applied_low_pass: f32,
+}
+
+impl Runtime {
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() != 20
+            || bytes[0] != 1
+            || bytes[2] > 16
+            || bytes[3] > 3
+            || bytes[10] > 63
+            || bytes[11] > 1
+        {
+            return Err("Invalid mobile mode record".into());
+        }
+        let mode = match bytes[1] {
+            0 => Mode::Stopped,
+            1 => Mode::Angle,
+            2 => Mode::Auto,
+            _ => return Err("Unknown motor mode".into()),
+        };
+        let applied_high_pass = f32::from_le_bytes(bytes[12..16].try_into().unwrap());
+        let applied_low_pass = f32::from_le_bytes(bytes[16..20].try_into().unwrap());
+        if !applied_high_pass.is_finite() || !applied_low_pass.is_finite() {
+            return Err("Invalid applied hardware cutoffs".into());
+        }
+        Ok(Self {
+            mode,
+            slot: bytes[2],
+            recovering: bytes[3] & 1 != 0,
+            waiting_for_fft: bytes[3] & 2 != 0,
+            revision: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+            epoch: u16::from_le_bytes(bytes[8..10].try_into().unwrap()),
+            mask: bytes[10],
+            board: bytes[11],
+            applied_high_pass,
+            applied_low_pass,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct State {
@@ -50,12 +111,17 @@ pub fn identity(bytes: &[u8]) -> Result<String, String> {
 }
 pub fn command(operation: u8, id: u16, payload: &[u8]) -> Result<Vec<u8>, String> {
     let length = match operation {
-        1 | 7 => 0,
+        1 | 7 | 8 | 12 => 0,
         2 => 8,
         3 => 5,
         4 => 16,
         5 => 4,
         6 => 1,
+        9 => 3,
+        10 => 7,
+        11 if (3..=16).contains(&payload.len()) => payload.len(),
+        13 => 5,
+        14 => 6,
         _ => return Err("Unknown BLE operation".into()),
     };
     if payload.len() != length {

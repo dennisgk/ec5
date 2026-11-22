@@ -1,5 +1,9 @@
 # EC5 BLE, ownership, and autoconfig
 
+The firmware copy is the current specification for profiles, Auto and Signals.
+See [EC5 BLE protocol](../../exoskeleton_controller/BLE_PROTOCOL.md).
+The notes below describe the base Angle Control interface.
+
 ## Control lifetime
 
 Motor output is local: stopped/manual velocity, one EMG controller, or angle hold.

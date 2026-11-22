@@ -2,13 +2,16 @@
 
 ## Control lifetime
 
-Motor output is local: stopped/manual velocity, one EMG controller, or angle hold.
+Motor output is local: stopped/manual velocity, USB EMG control, Angle Control,
+or mobile profile Auto.
 Transport sessions do not own its lifetime. USB HELLO/disconnect/watchdog expiry
-and BLE disconnect preserve acquisition, DSP settings, motor mode and target.
+and BLE disconnect preserve active motor modes, their DSP settings, and targets.
+BLE disconnect clears mobile streaming and ends stopped-mode preview.
 Explicit Stop, ownership handoff, Delete autoconfig, CAN faults and stale motor
 feedback still stop/inhibit output. Reconnection never replays a motion command.
 
-USB always permits diagnostics, settings, SD save/delete and BLE enable/disable.
+USB retains diagnostics, SD save/delete and BLE enable/disable. During mobile Auto
+or an active preview, USB EMG-setting writes return status 13.
 While Bluetooth owns motion, nonzero USB velocity and EMG arming are rejected
 with status 13. Either transport can explicitly stop. USB Disable Bluetooth
 stops motion, terminates the BLE link and restores USB motor access. BLE enable
@@ -23,14 +26,17 @@ Characteristic UUIDs share the suffix and differ in the first word:
 |---|---|---|---|
 | 7c38a101 | Identity | Read | 8 |
 | 7c38a102 | Command | Write with response | 4–20 |
-| 7c38a103 | Result | Notify | 5 |
+| 7c38a103 | Result | Notify | 5–20 |
 | 7c38a104 | State | Read / Notify | 20 |
 | 7c38a105 | Mechanics | Read | 16 |
 | 7c38a106 | Dynamics | Read | 16 |
+| 7c38a107 | Mobile mode | Read / Notify | 20 |
+| 7c38a108 | Signal batches | Notify | 11 to negotiated ATT payload limit |
 
 All multibyte values are little endian. Floats are finite IEEE754 f32. No native
-struct padding, ASCII framing, Base64, or JSON is used in BLE messages. Every
-value fits the minimum 23-byte ATT MTU. BLE has one permitted connection.
+struct padding, ASCII framing, Base64, or JSON is used in BLE messages. Commands,
+results, and snapshots fit the minimum 23-byte ATT MTU. Signal notifications use
+the negotiated limit. BLE has one permitted connection.
 
 Identity: `[version=1 u8, factory MAC u8[6], signature=0xC5 u8]`.
 Advertised name: `BrachiGoon-` plus the final three MAC bytes as hex. Filter on
@@ -39,7 +45,7 @@ service/characteristics and verify identity before issuing commands. This is
 accidental-device filtering, not authenticated pairing or encryption.
 
 Command: `[version=1 u8, operation u8, request_id u16, payload...]`.
-Result: `[version=1 u8, operation u8, request_id u16, status u8]`.
+Result: `[version=1 u8, operation u8, request_id u16, status u8, success_body...]`.
 One application command is outstanding per client. IDs increase; reconnect
 before u16 exhaustion. GATT Write completion is receipt, not command success;
 wait for the matching Result. Do not blindly replay motion after a timeout.
@@ -48,18 +54,24 @@ The worker caches its last result and rejects ID reuse with different bytes.
 | Operation | Payload | Effect |
 |---|---|---|
 | 1 | empty | Stop; obtain fresh zero-speed feedback; calibrate current encoder as 0° |
-| 2 | minimum f32, maximum f32 | Set elbow limits, hold must be off |
+| 2 | minimum f32=0, maximum f32=120 | Confirm mobile Angle Control limits while stopped |
 | 3 | motor/elbow ratio f32, direction i8 (+1/-1) | Set mechanics, invalidates calibration if changed |
 | 4 | gain f32, speed f32, acceleration f32, deadband f32 | Set dynamics, hold must be off |
 | 5 | target elbow degrees f32 | Clamp target to limits; requires enabled hold |
 | 6 | enabled u8 (0/1) | Enable at measured position, or stop |
 | 7 | empty | Stop from either ownership mode |
+| 8 | empty | Returns catalog count u8 |
+| 9 | slot u8, offset u16 | Returns total length u16 and up to 13 bytes from offset |
+| 10 | slot u8, expected revision u32, length u16 | Begin a profile save. Slot 0/revision 0 creates |
+| 11 | offset u16, 1–14 bytes | Append bytes at the next required offset |
+| 12 | empty | Commit staged profile. Returns slot u8 and revision u32 |
+| 13 | slot u8, revision u32 | Enable Auto using the matching revision while stopped |
+| 14 | slot u8, revision u32, mask u8 | Apply Signals subscription. Returns epoch u16 |
 
 State: `[version u8, bluetooth_owner u8, flags u8, motor_fault u8,
 measured_degrees f32, target_degrees f32, motor_velocity_rad_s f32, sequence u32]`.
-Flags: bit 0 hold enabled; bit 1 calibrated. Notifications are bounded-rate
-snapshots, not EMG/sample telemetry. There are no notification retries or queues
-of old state. The current state remains readable.
+Flags: bit 0 Angle Control enabled, bit 1 calibrated. Auto is reported in the
+separate Mobile mode snapshot. The current state remains readable.
 
 Mechanics: `[ratio f32, direction f32, minimum f32, maximum f32]`.
 Dynamics: `[gain f32, speed f32, acceleration f32, deadband f32]`.
@@ -68,10 +80,52 @@ Status codes reuse GOON: 0 success, 1 invalid, 6 not ready, 7 motor fault,
 12 canceled, 13 competing motor owner, 14 SD failure. Advertising begins only
 when Bluetooth control is enabled, including a saved startup setting.
 
+## Mobile profiles and Signals
+
+Profile reads contain a revision u32 followed by the profile. Slots are 1-based.
+Slot `0x80` reads the immutable revision currently running in Auto. A profile
+starts with version u8 (1 or 2) and name length u8 followed by 1–32 UTF-8 bytes.
+
+1. EMG board u8 (0 or 1), amplifier u8, PGA u8, high-pass u16 and low-pass u16 in tenths of Hz.
+2. Notch count u8, then frequency u16, width u16, center i16 for each notch, in tenths of Hz and dB.
+3. Ignored segment count u8, then low and high f32 Hz for each segment. Bin masking includes both endpoints.
+4. Minimum and maximum peak f32, then their associated velocities i16 in tenths of rad/s.
+5. Integration window u16 ms, FFT hop u16 samples, window u8 (0 rectangular, 1 Hann), remove-mean u8, and maximum angle f32 degrees.
+6. Version 2 adds resend enabled u8 (0 or 1) and resend interval u16 ms (100–65535). Version 1 loads with resend off and an editor default of 1000 ms.
+
+`/sdcard/profiles.dat` begins with `BFP1` and count u8, followed by each slot in
+order. Each slot contains revision u32, length u16, and profile bytes. A final
+CRC32/ISO-HDLC u32 covers all prior bytes. The catalog has 16 slots and uses
+verified temp/backup replacement. Saving a profile updates storage. Auto keeps
+the revision it armed. Reboot requires calibration and explicit enable.
+
+Mobile mode is `[version u8, mode u8, slot u8, flags u8, revision u32,
+epoch u16, mask u8, board u8, applied_high_pass f32, applied_low_pass f32]`.
+Modes are Stopped=0, Angle=1, Auto=2. Flag bit 0 is boundary recovery and bit 1
+is waiting for fresh FFT. Stopped preview uses mode 0 with its slot
+and stream mask. Angle rejects streaming. Auto accepts only its running profile.
+Stopped mode can preview any saved profile with motor output inhibited.
+A zero mask disables streaming.
+
+Stream mask bits and batch kinds use this order: raw, filtered, integration,
+Fourier, detection, encoder. Notifications start with `[version u8, kind u8,
+epoch u16, batch_id u16, offset u16, total u16]`, followed by bytes at the
+specified offset. Assemble one batch at a time, up to 533 bytes, and discard
+incomplete batches or other epochs. Firmware replaces stale graph samples and
+discards failed telemetry notifications.
+
+Fourier batches are a 17-byte exclusion mask followed by 129 f32 PSD bins
+at 1000 Hz / 256 samples. Other batches start with count u8 and base time u32 ms,
+then points with offset u16 ms and value f32. Values are raw/filtered mV,
+weighted integral mV·s, detection peak mV²/Hz, or encoder radians. Detection
+points also contain mapped velocity f32 rad/s and detected flag u8. Preview
+shows the hypothetical velocity. Encoder samples require fresh CAN feedback.
+
 ## Angle loop
 
-The motor task computes position feedback at 100 Hz; no BLE callbacks do motor
-or DSP work. Ratio is **motor rotations per elbow rotation**. Elbow degrees =
+The motor task computes position feedback at 100 Hz. BLE Stop also latches a
+request for the motor task so it can inhibit output independently of a busy BLE
+worker. Ratio is **motor rotations per elbow rotation**. Elbow degrees =
 `(unwrapped_encoder - zero) * 180/pi * direction / ratio`. RobStride feedback
 wraps over [-4pi,+4pi]; continuous hold unwraps consecutive feedback positions.
 Startup or changed mechanics invalidate calibration.
@@ -88,6 +142,11 @@ Encoder tracking also updates while hold is off
 whenever fresh feedback is available.
 Outward motion at an elbow limit is suppressed. Stale/non-finite feedback
 requests zero; the existing CAN task's feedback timeout still faults/inhibits.
+Both mobile modes first recover inward if started outside their limits. Angle
+Control uses 0–120°. Auto uses 0° through the profile maximum. Fresh FFT results
+advance the Auto target using the velocity curve. Below threshold, Auto holds
+the target. Stale FFT data freezes advancement and holds the last measured
+position while encoder feedback remains healthy.
 Defaults: ratio 1, direction +1, limits 0–120°, gain 40/s, speed 720°/s,
 acceleration 7200°/s², deadband 0.5°. Configurable speed is up to 720°/s and
 acceleration up to 10000°/s². Existing SD configurations retain their saved

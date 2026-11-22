@@ -1,7 +1,10 @@
 mod ble;
 mod interaction;
 mod model;
+mod pages;
+mod profile;
 mod protocol;
+mod signals;
 use eframe::egui;
 use std::time::{Duration, Instant};
 
@@ -22,17 +25,28 @@ struct App {
     busy: bool,
     error: String,
     state: protocol::State,
+    runtime: protocol::Runtime,
     ratio: f32,
     direction: i8,
-    minimum: f32,
-    maximum: f32,
-    applied_limits: [f32; 2],
     dynamics: [f32; 4],
     model: Option<model::Model>,
     target: f32,
     drag_start: Option<(interaction::SurfacePoint, f32)>,
     drag_marker: Option<interaction::SurfacePoint>,
     last_target: Instant,
+    profiles: Vec<profile::Summary>,
+    draft: profile::Profile,
+    draft_slot: u8,
+    draft_revision: u32,
+    draft_device: Option<String>,
+    auto_slot: u8,
+    signal_slot: u8,
+    signal_mask: u8,
+    window_text: String,
+    graphs: signals::Graphs,
+    active_profile: Option<profile::Summary>,
+    active_lookup: Option<(u8, u32)>,
+    catalog_requested: bool,
 }
 impl App {
     fn new(context: &eframe::CreationContext<'_>) -> Self {
@@ -74,17 +88,28 @@ impl App {
             busy: false,
             error,
             state: Default::default(),
+            runtime: Default::default(),
             ratio: 1.,
             direction: 1,
-            minimum: 0.,
-            maximum: 120.,
-            applied_limits: [0., 120.],
             dynamics: [40., 720., 7200., 0.5],
             model,
             target: 0.,
             drag_start: None,
             drag_marker: None,
             last_target: Instant::now(),
+            profiles: Vec::new(),
+            draft: Default::default(),
+            draft_slot: 0,
+            draft_revision: 0,
+            draft_device: None,
+            auto_slot: 0,
+            signal_slot: 0,
+            signal_mask: 1,
+            window_text: "1.5".into(),
+            graphs: Default::default(),
+            active_profile: None,
+            active_lookup: None,
+            catalog_requested: false,
         }
     }
     fn send(&mut self, work: ble::Work) {
@@ -103,15 +128,22 @@ impl App {
                     self.devices = devices;
                 }
                 ble::Event::Connected(identity) => {
+                    if self
+                        .draft_device
+                        .as_ref()
+                        .is_some_and(|device| device != &identity)
+                    {
+                        self.draft = Default::default();
+                        self.draft_slot = 0;
+                        self.draft_revision = 0;
+                    }
+                    self.draft_device = Some(identity.clone());
                     self.connected = Some(identity);
                     self.error.clear();
                 }
                 ble::Event::Settings(settings) => {
                     self.ratio = settings[0];
                     self.direction = settings[1] as i8;
-                    self.minimum = settings[2];
-                    self.maximum = settings[3];
-                    self.applied_limits = [settings[2], settings[3]];
                     self.dynamics.copy_from_slice(&settings[4..8]);
                 }
                 ble::Event::Disconnected => {
@@ -119,6 +151,15 @@ impl App {
                     self.page = Page::Connect;
                     self.busy = false;
                     self.drag_start = None;
+                    self.runtime = Default::default();
+                    self.state = Default::default();
+                    self.graphs.clear();
+                    self.profiles.clear();
+                    self.auto_slot = 0;
+                    self.signal_slot = 0;
+                    self.active_profile = None;
+                    self.active_lookup = None;
+                    self.catalog_requested = false;
                 }
                 ble::Event::State(state) => {
                     self.state = state;
@@ -126,10 +167,78 @@ impl App {
                         self.target = state.target;
                     }
                 }
+                ble::Event::Runtime(state) => {
+                    if self.runtime.epoch != state.epoch
+                        || self.runtime.mode != state.mode
+                        || self.runtime.slot != state.slot
+                        || self.runtime.revision != state.revision
+                    {
+                        self.graphs.clear();
+                    }
+                    if state.mode != self.runtime.mode
+                        || (state.mode == protocol::Mode::Auto
+                            && (state.slot, state.revision)
+                                != (self.runtime.slot, self.runtime.revision))
+                    {
+                        self.active_lookup = None;
+                        self.active_profile = None;
+                    }
+                    if state.mode == protocol::Mode::Auto {
+                        self.auto_slot = state.slot;
+                    }
+                    self.runtime = state;
+                }
+                ble::Event::Profiles(profiles) => {
+                    self.profiles = profiles;
+                    let first = self.profiles.first().map_or(0, |p| p.slot);
+                    if !self.profiles.iter().any(|p| p.slot == self.auto_slot) {
+                        self.auto_slot = first;
+                    }
+                    if !self.profiles.iter().any(|p| p.slot == self.signal_slot) {
+                        self.signal_slot = first;
+                    }
+                }
+                ble::Event::ProfileLoaded(summary, profile) => {
+                    if summary.slot == 0x80 {
+                        if self.runtime.mode == protocol::Mode::Auto
+                            && self.active_lookup == Some((self.runtime.slot, summary.revision))
+                        {
+                            self.active_profile = Some(summary);
+                        }
+                    } else {
+                        self.draft_slot = summary.slot;
+                        self.draft_revision = summary.revision;
+                        self.draft = profile;
+                    }
+                }
+                ble::Event::ProfileSaved(summary) => {
+                    self.draft.name.clone_from(&summary.name);
+                    self.draft_slot = summary.slot;
+                    self.draft_revision = summary.revision;
+                    if let Some(previous) =
+                        self.profiles.iter_mut().find(|p| p.slot == summary.slot)
+                    {
+                        *previous = summary;
+                    } else {
+                        self.profiles.push(summary);
+                        self.profiles.sort_by_key(|profile| profile.slot);
+                    }
+                    if self.auto_slot == 0 {
+                        self.auto_slot = self.draft_slot;
+                    }
+                    if self.signal_slot == 0 {
+                        self.signal_slot = self.draft_slot;
+                    }
+                }
                 ble::Event::Error(e) => {
                     self.error = e;
                 }
                 ble::Event::Done => self.busy = false,
+            }
+        }
+        for batch in self.ble.samples.try_iter() {
+            if self.runtime.mask & (1 << batch.kind) != 0 && self.runtime.epoch == batch.epoch {
+                self.graphs.push(batch);
             }
         }
     }
@@ -175,7 +284,13 @@ impl App {
                 self.state.measured, self.target
             ));
             ui.label(if self.state.holding {
-                "Holding"
+                if self.runtime.recovering {
+                    "Returning to range"
+                } else {
+                    "Holding"
+                }
+            } else if self.runtime.mode == protocol::Mode::Auto {
+                "Auto active"
             } else {
                 "Stopped"
             });
@@ -189,7 +304,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    !self.busy && !self.state.holding,
+                    !self.busy && self.runtime.mode == protocol::Mode::Stopped,
                     egui::Button::new("Calibrate 0°"),
                 )
                 .clicked()
@@ -200,7 +315,7 @@ impl App {
                 .add_enabled(
                     !self.busy
                         && self.state.calibrated
-                        && !self.state.holding
+                        && self.runtime.mode == protocol::Mode::Stopped
                         && self.state.bluetooth
                         && !self.state.fault,
                     egui::Button::new("Enable hold"),
@@ -211,85 +326,74 @@ impl App {
             }
         });
         egui::CollapsingHeader::new("Angle settings").show(ui, |ui| {
-            ui.add_enabled_ui(!self.state.holding && !self.busy, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Response");
-                    let name = if self.dynamics == [40., 720., 7200., 0.5] {
-                        "Fast"
-                    } else if self.dynamics == [2., 10., 30., 1.] {
-                        "Gentle"
-                    } else {
-                        "Custom"
-                    };
-                    egui::ComboBox::from_id_salt("response_preset")
-                        .selected_text(name)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.dynamics,
-                                [40., 720., 7200., 0.5],
-                                "Fast",
-                            );
-                            ui.selectable_value(&mut self.dynamics, [2., 10., 30., 1.], "Gentle");
-                        });
-                });
-                egui::Grid::new("angle_settings")
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        ui.label("Motor turns / elbow turn");
-                        ui.add(
-                            egui::DragValue::new(&mut self.ratio)
-                                .range(0.01..=1000.)
-                                .speed(0.01),
-                        );
-                        ui.end_row();
-                        ui.label("Direction");
-                        ui.horizontal(|ui| {
-                            ui.radio_value(&mut self.direction, 1, "+");
-                            ui.radio_value(&mut self.direction, -1, "−");
-                        });
-                        ui.end_row();
-                        ui.label("Minimum angle");
-                        ui.add(
-                            egui::DragValue::new(&mut self.minimum)
-                                .range(-180.0..=180.0)
-                                .suffix("°"),
-                        );
-                        ui.end_row();
-                        ui.label("Maximum angle");
-                        ui.add(
-                            egui::DragValue::new(&mut self.maximum)
-                                .range(-180.0..=180.0)
-                                .suffix("°"),
-                        );
-                        ui.end_row();
-                        for (i, label) in [
-                            "Position gain (1/s)",
-                            "Speed limit (°/s)",
-                            "Acceleration (°/s²)",
-                            "Deadband (°)",
-                        ]
-                        .iter()
-                        .enumerate()
-                        {
-                            ui.label(*label);
-                            ui.add(egui::DragValue::new(&mut self.dynamics[i]).speed(0.1));
-                            ui.end_row();
-                        }
+            ui.add_enabled_ui(
+                self.runtime.mode == protocol::Mode::Stopped && !self.busy,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Response");
+                        let name = if self.dynamics == [40., 720., 7200., 0.5] {
+                            "Fast"
+                        } else if self.dynamics == [2., 10., 30., 1.] {
+                            "Gentle"
+                        } else {
+                            "Custom"
+                        };
+                        egui::ComboBox::from_id_salt("response_preset")
+                            .selected_text(name)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.dynamics,
+                                    [40., 720., 7200., 0.5],
+                                    "Fast",
+                                );
+                                ui.selectable_value(
+                                    &mut self.dynamics,
+                                    [2., 10., 30., 1.],
+                                    "Gentle",
+                                );
+                            });
                     });
-                if ui.button("Apply angle settings").clicked() {
-                    if self.minimum >= self.maximum {
-                        self.error = "Minimum must be below maximum".into();
-                    } else {
+                    egui::Grid::new("angle_settings")
+                        .num_columns(2)
+                        .show(ui, |ui| {
+                            ui.label("Motor turns / elbow turn");
+                            ui.add(
+                                egui::DragValue::new(&mut self.ratio)
+                                    .range(0.01..=1000.)
+                                    .speed(0.01),
+                            );
+                            ui.end_row();
+                            ui.label("Direction");
+                            ui.horizontal(|ui| {
+                                ui.radio_value(&mut self.direction, 1, "+");
+                                ui.radio_value(&mut self.direction, -1, "−");
+                            });
+                            ui.end_row();
+                            for (i, label) in [
+                                "Position gain (1/s)",
+                                "Speed limit (°/s)",
+                                "Acceleration (°/s²)",
+                                "Deadband (°)",
+                            ]
+                            .iter()
+                            .enumerate()
+                            {
+                                ui.label(*label);
+                                ui.add(egui::DragValue::new(&mut self.dynamics[i]).speed(0.1));
+                                ui.end_row();
+                            }
+                        });
+                    if ui.button("Apply angle settings").clicked() {
                         self.send(ble::Work::Configure {
                             ratio: self.ratio,
                             direction: self.direction,
-                            minimum: self.minimum,
-                            maximum: self.maximum,
+                            minimum: 0.,
+                            maximum: 120.,
                             dynamics: self.dynamics,
                         });
                     }
-                }
-            });
+                },
+            );
         });
         if !self.state.calibrated {
             ui.label("Calibrate 0°, then enable hold to drag.");
@@ -305,8 +409,12 @@ impl App {
                     .sense(egui::Sense::drag()),
             );
             let geometry = &model.geometry;
-            let enabled =
-                self.state.holding && self.state.bluetooth && !self.state.fault && !self.busy;
+            let enabled = self.state.holding
+                && self.state.bluetooth
+                && !self.state.fault
+                && !self.busy
+                && self.runtime.mode == protocol::Mode::Angle
+                && !self.runtime.recovering;
             let painter = ui.painter().with_clip_rect(response.rect);
             draw_angle_dial(
                 &painter,
@@ -314,7 +422,7 @@ impl App {
                 response.rect,
                 self.state.measured,
                 self.target,
-                self.applied_limits,
+                [0., 120.],
                 enabled,
             );
             let pointer = response.hover_pos();
@@ -355,7 +463,7 @@ impl App {
                     && let Some(target) =
                         geometry.target_at_pointer(point, position, response.rect, reference)
                 {
-                    self.target = target.clamp(self.applied_limits[0], self.applied_limits[1]);
+                    self.target = target.clamp(0., 120.);
                     if self.last_target.elapsed() >= Duration::from_millis(50) {
                         self.ble.target(self.target);
                         self.last_target = Instant::now();
@@ -454,6 +562,12 @@ impl eframe::App for App {
                 }
             });
         });
+        let needs_catalog = matches!(self.page, Page::Config | Page::Auto)
+            || (self.page == Page::Signals && self.runtime.mode == protocol::Mode::Stopped);
+        if self.connected.is_some() && needs_catalog && !self.busy && !self.catalog_requested {
+            self.catalog_requested = true;
+            self.send(ble::Work::ListProfiles);
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
             if !self.error.is_empty() {
                 ui.horizontal_wrapped(|ui| {
@@ -465,8 +579,10 @@ impl eframe::App for App {
             }
             egui::ScrollArea::vertical().show(ui, |ui| match self.page {
                 Page::Connect => self.connect_ui(ui),
+                Page::Config => self.config_ui(ui),
                 Page::Angle => self.angle_ui(ui),
-                _ => {}
+                Page::Auto => self.auto_ui(ui),
+                Page::Signals => self.signals_ui(ui),
             });
         });
         ctx.request_repaint_after(Duration::from_millis(33));

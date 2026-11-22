@@ -13,6 +13,29 @@ static inline bool angle_math_valid(const angle_config *c)
            c->deadband >= 0 && c->deadband <= 10;
 }
 
+static inline void angle_math_auto_target(angle_state *angle, bool valid, bool new_enough,
+                                          float velocity)
+{
+    if (!valid) {
+        if (!angle->waiting_for_fft) {
+            angle->target = fminf(angle->automatic_maximum, fmaxf(0, angle->measured));
+        }
+        angle->waiting_for_fft = true;
+        return;
+    }
+    angle->waiting_for_fft = !new_enough;
+    if (!new_enough || velocity == 0) {
+        return;
+    }
+    float step = velocity * 0.01f * 57.295779513f * angle->config.direction / angle->config.ratio;
+    // Cap the lead so the request cannot build up while the arm is lagging.
+    float lead = angle->config.deadband + fmaxf(0.1f, fabsf(step) * 20);
+    if ((step > 0 && angle->target - angle->measured < lead) ||
+        (step < 0 && angle->measured - angle->target < lead)) {
+        angle->target = fminf(angle->automatic_maximum, fmaxf(0, angle->target + step));
+    }
+}
+
 static inline bool angle_math_step(angle_state *angle, float encoder, float measured_velocity,
                                    bool fresh, float *velocity)
 {
@@ -36,6 +59,10 @@ static inline bool angle_math_step(angle_state *angle, float encoder, float meas
         angle->previous_encoder = encoder;
     }
     angle_config c = angle->config;
+    if (angle->mobile_limits) {
+        c.minimum = 0;
+        c.maximum = angle->automatic ? angle->automatic_maximum : 120;
+    }
     angle->measured =
         (angle->unwrapped_encoder - angle->zero) * 57.295779513f * c.direction / c.ratio;
     if (!angle->enabled) {
@@ -43,6 +70,14 @@ static inline bool angle_math_step(angle_state *angle, float encoder, float meas
         return false;
     }
     float error = angle->target - angle->measured;
+    if (angle->recovering) {
+        // Use a tighter tolerance than the normal user-configurable deadband.
+        c.deadband = fminf(c.deadband, 0.05f);
+        c.speed = fminf(c.speed, 20);
+        if (fabsf(error) <= 0.05f) {
+            angle->recovering = false;
+        }
+    }
     float elbow_velocity = measured_velocity * 57.295779513f * c.direction / c.ratio;
     // The inner speed loop and physical arm do not follow commands instantaneously.
     // Preview 150 ms of measured motion to brake before crossing the target. Limit

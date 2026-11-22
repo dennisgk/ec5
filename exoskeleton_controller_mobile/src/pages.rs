@@ -1,0 +1,489 @@
+use crate::ble::Work;
+use crate::profile::{self, GAINS, Notch, Profile, Summary};
+use crate::protocol::Mode;
+use crate::{App, signals};
+use eframe::egui;
+
+impl App {
+    pub fn config_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Profiles");
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    !self.busy && self.profiles.len() < profile::MAX_PROFILES as usize,
+                    egui::Button::new("New profile"),
+                )
+                .clicked()
+            {
+                self.draft = Profile::default();
+                self.draft_slot = 0;
+                self.draft_revision = 0;
+            }
+            if ui
+                .add_enabled(!self.busy, egui::Button::new("Refresh profiles"))
+                .clicked()
+            {
+                self.send(Work::ListProfiles);
+            }
+        });
+        let mut selected = self.draft_slot;
+        ui.add_enabled_ui(!self.busy && !self.profiles.is_empty(), |ui| {
+            choose_profile(ui, "edit_profile", &self.profiles, &mut selected);
+        });
+        if selected != self.draft_slot
+            && let Some(p) = self.profiles.iter().find(|p| p.slot == selected)
+        {
+            self.send(Work::ReadProfile(p.slot, p.revision));
+        }
+        ui.separator();
+        ui.add_enabled_ui(!self.busy, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Movement type");
+                egui::ComboBox::from_id_salt("movement")
+                    .selected_text("Single EMG (unidirectional)")
+                    .show_ui(ui, |ui| {
+                        ui.selectable_label(true, "Single EMG (unidirectional)")
+                            .clicked();
+                        ui.add_enabled(false, egui::Button::new("Double EMG (bidirectional)"));
+                    });
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("EMG input");
+                ui.radio_value(&mut self.draft.board, 0, "EMG 0");
+                ui.radio_value(&mut self.draft.board, 1, "EMG 1");
+            });
+            gain(ui, "Amplifier gain", &mut self.draft.amplifier);
+            gain(ui, "ADC PGA gain", &mut self.draft.pga);
+            tenth_hz(ui, "High-pass", &mut self.draft.high_pass, 3.3..=70.9);
+            tenth_hz(ui, "Low-pass", &mut self.draft.low_pass, 152.0..=450.0);
+            if self.draft_slot != 0
+                && self.runtime.slot == self.draft_slot
+                && self.runtime.revision == self.draft_revision
+            {
+                ui.label(format!(
+                    "Applied cutoffs {:.1} Hz / {:.1} Hz",
+                    self.runtime.applied_high_pass, self.runtime.applied_low_pass
+                ));
+            }
+            ui.separator();
+            ui.heading("Software filters");
+            let mut remove = None;
+            for (index, filter) in self.draft.notches.iter_mut().enumerate() {
+                ui.push_id(("notch", index), |ui| {
+                    ui.group(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Notch filter");
+                            if ui.button("Remove").clicked() {
+                                remove = Some(index);
+                            }
+                        });
+                        tenth_hz(ui, "Frequency", &mut filter.frequency, 1.0..=499.0);
+                        tenth_hz(ui, "Width", &mut filter.width, 0.1..=100.0);
+                        signed_tenth(ui, "Center", &mut filter.center, -60.0..=-0.1, " dB");
+                    });
+                });
+            }
+            if let Some(index) = remove {
+                self.draft.notches.remove(index);
+            }
+            if ui
+                .add_enabled(
+                    self.draft.notches.len() < 8,
+                    egui::Button::new("Add Filter"),
+                )
+                .clicked()
+            {
+                self.draft.notches.push(Notch::default());
+            }
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Detection Type");
+                egui::ComboBox::from_id_salt("detection_type")
+                    .selected_text("Fourier")
+                    .show_ui(ui, |ui| {
+                        ui.selectable_label(true, "Fourier").clicked();
+                    });
+            });
+            ui.heading("Fourier Detection");
+            ui.label("Ignored Fourier Segments");
+            let mut remove = None;
+            for (index, [from, to]) in self.draft.ignored.iter_mut().enumerate() {
+                ui.push_id(("ignored", index), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::DragValue::new(from)
+                                .prefix("From ")
+                                .suffix(" Hz")
+                                .range(0.0..=500.0)
+                                .speed(0.1),
+                        );
+                        ui.add(
+                            egui::DragValue::new(to)
+                                .prefix("To ")
+                                .suffix(" Hz")
+                                .range(0.0..=500.0)
+                                .speed(0.1),
+                        );
+                        if ui.button("Remove").clicked() {
+                            remove = Some(index);
+                        }
+                    });
+                });
+            }
+            if let Some(index) = remove {
+                self.draft.ignored.remove(index);
+            }
+            if ui
+                .add_enabled(
+                    self.draft.ignored.len() < 16,
+                    egui::Button::new("Add Segment"),
+                )
+                .clicked()
+            {
+                self.draft.ignored.push([50., 70.]);
+            }
+            ui.separator();
+            ui.heading("Control Motor by EMG");
+            peak(ui, "Minimum FFT peak", &mut self.draft.minimum_peak);
+            signed_tenth(
+                ui,
+                "Minimum velocity",
+                &mut self.draft.minimum_velocity,
+                -50.0..=50.0,
+                " rad/s",
+            );
+            peak(ui, "Maximum FFT peak", &mut self.draft.maximum_peak);
+            signed_tenth(
+                ui,
+                "Maximum velocity",
+                &mut self.draft.maximum_velocity,
+                -50.0..=50.0,
+                " rad/s",
+            );
+            egui::CollapsingHeader::new("Advanced Settings").show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut self.draft.resend_enabled, "Resend hardware parameters");
+                    ui.label("Every");
+                    ui.add(
+                        egui::DragValue::new(&mut self.draft.resend_ms)
+                            .range(100..=65535)
+                            .speed(100)
+                            .suffix(" ms"),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Integration window");
+                    ui.add(
+                        egui::DragValue::new(&mut self.draft.integration_ms)
+                            .range(10..=1000)
+                            .suffix(" ms"),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("FFT hop");
+                    egui::ComboBox::from_id_salt("fft_hop")
+                        .selected_text(format!("{} samples", self.draft.hop))
+                        .show_ui(ui, |ui| {
+                            for hop in [64, 128, 256] {
+                                ui.selectable_value(
+                                    &mut self.draft.hop,
+                                    hop,
+                                    format!("{hop} samples"),
+                                );
+                            }
+                        });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("FFT window");
+                    egui::ComboBox::from_id_salt("fft_window")
+                        .selected_text(if self.draft.window == 1 {
+                            "Hann"
+                        } else {
+                            "Rectangular"
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.draft.window, 1, "Hann");
+                            ui.selectable_value(&mut self.draft.window, 0, "Rectangular");
+                        });
+                });
+                ui.checkbox(&mut self.draft.remove_mean, "Remove mean")
+                    .on_hover_text(
+                        "Subtract the mean from each FFT window before computing the spectrum.",
+                    );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Maximum angle");
+                    ui.add(
+                        egui::DragValue::new(&mut self.draft.maximum_angle)
+                            .range(0.1..=180.0)
+                            .suffix("°")
+                            .speed(0.1),
+                    );
+                });
+            });
+            ui.separator();
+            ui.label("Profile name");
+            ui.add(egui::TextEdit::singleline(&mut self.draft.name).char_limit(32));
+            if ui.button("Save").clicked() {
+                match self.draft.encode() {
+                    Ok(_) => self.send(Work::SaveProfile {
+                        slot: self.draft_slot,
+                        revision: self.draft_revision,
+                        profile: self.draft.clone(),
+                    }),
+                    Err(error) => self.error = error,
+                }
+            }
+        });
+    }
+
+    fn active_name(&mut self) -> String {
+        let key = (self.runtime.slot, self.runtime.revision);
+        if let Some(profile) = self.profiles.iter().find(|p| (p.slot, p.revision) == key) {
+            return profile.name.clone();
+        }
+        if let Some(profile) = &self.active_profile {
+            return profile.name.clone();
+        }
+        if !self.busy && self.active_lookup != Some(key) {
+            self.active_lookup = Some(key);
+            self.send(Work::ReadProfile(0x80, key.1));
+        }
+        format!("Profile {} · revision {}", key.0, key.1)
+    }
+
+    pub fn auto_ui(&mut self, ui: &mut egui::Ui) {
+        let active = self.runtime.mode == Mode::Auto;
+        ui.heading("Auto");
+        if active {
+            ui.label(self.active_name());
+        } else {
+            ui.add_enabled_ui(!self.busy && self.runtime.mode == Mode::Stopped, |ui| {
+                choose_profile(ui, "auto_profile", &self.profiles, &mut self.auto_slot);
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Stop").clicked() {
+                self.send(Work::Command(7, Vec::new()));
+            }
+            let stopped = self.runtime.mode == Mode::Stopped;
+            if ui
+                .add_enabled(
+                    stopped && !self.busy,
+                    egui::Button::new("Calibrate zero degrees"),
+                )
+                .clicked()
+            {
+                self.send(Work::Command(1, Vec::new()));
+            }
+            let profile = self.profiles.iter().find(|p| p.slot == self.auto_slot);
+            if ui
+                .add_enabled(
+                    stopped
+                        && !self.busy
+                        && self.state.calibrated
+                        && !self.state.fault
+                        && self.state.bluetooth
+                        && profile.is_some(),
+                    egui::Button::new("Enable auto"),
+                )
+                .clicked()
+                && let Some(profile) = profile
+            {
+                self.send(Work::Command(
+                    13,
+                    profile::key(profile.slot, profile.revision),
+                ));
+            }
+        });
+        let status = if self.state.fault {
+            "Motor fault"
+        } else if self.runtime.mode == Mode::Angle {
+            "Angle Control active"
+        } else if self.runtime.recovering {
+            "Returning to range"
+        } else if active && self.runtime.waiting_for_fft {
+            "Holding · waiting for fresh FFT"
+        } else if active {
+            "Auto active"
+        } else if !self.state.calibrated {
+            "Calibrate zero to enable Auto"
+        } else {
+            "Stopped"
+        };
+        ui.label(status);
+        ui.label(format!(
+            "Encoder {:.1}° · target {:.1}°",
+            self.state.measured, self.state.target
+        ));
+        if let Some(model) = &self.model {
+            let size = ui.available_width().clamp(100., 1024.);
+            model.draw(self.state.measured);
+            ui.image((model.texture, egui::vec2(size, size)));
+        }
+    }
+
+    pub fn signals_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Signals");
+        if self.runtime.mode == Mode::Angle {
+            ui.label("Stop Angle Control to use Signals.");
+            return;
+        }
+        let streaming = self.runtime.mask != 0;
+        let auto = self.runtime.mode == Mode::Auto;
+        if auto {
+            let name = self.active_name();
+            ui.add_enabled_ui(false, |ui| {
+                egui::ComboBox::from_id_salt("signals_profile")
+                    .selected_text(name)
+                    .show_ui(ui, |_| {});
+            });
+        } else {
+            let previous = self.signal_slot;
+            ui.add_enabled_ui(!self.busy, |ui| {
+                choose_profile(ui, "signals_profile", &self.profiles, &mut self.signal_slot);
+            });
+            if streaming && previous != self.signal_slot {
+                self.subscribe(self.signal_mask);
+            }
+            ui.label("Preview · motor output inhibited");
+        }
+        if self.runtime.slot != 0 {
+            ui.label(format!(
+                "EMG {} · applied cutoffs {:.1} Hz / {:.1} Hz",
+                self.runtime.board, self.runtime.applied_high_pass, self.runtime.applied_low_pass
+            ));
+        }
+        if ui
+            .add_enabled(
+                !self.busy
+                    && (streaming || (self.signal_mask != 0 && (auto || self.signal_slot != 0))),
+                egui::Button::new(if streaming {
+                    "Disable Streaming"
+                } else {
+                    "Enable Streaming"
+                }),
+            )
+            .clicked()
+        {
+            self.subscribe(if streaming { 0 } else { self.signal_mask });
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.graphs.autoscroll, "Autoscroll X");
+            ui.checkbox(&mut self.graphs.autofit, "Autofit Y");
+            ui.label("X window (s)");
+            let changed = ui
+                .add(egui::TextEdit::singleline(&mut self.window_text).desired_width(65.))
+                .changed();
+            if changed
+                && let Ok(seconds) = self.window_text.parse::<f64>()
+                && (0.1..=30.0).contains(&seconds)
+            {
+                self.graphs.window = seconds;
+            }
+        });
+        let mut mask = self.signal_mask;
+        ui.add_enabled_ui(!self.busy, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (index, label) in signals::LABELS.into_iter().enumerate() {
+                    let bit = 1 << index;
+                    let mut checked = mask & bit != 0;
+                    if ui.checkbox(&mut checked, label).changed() {
+                        mask = if checked { mask | bit } else { mask & !bit };
+                    }
+                }
+            });
+        });
+        if mask != self.signal_mask {
+            self.signal_mask = mask;
+            if streaming {
+                self.subscribe(mask);
+            }
+        }
+        self.graphs.show(ui, self.signal_mask);
+    }
+
+    fn subscribe(&mut self, mask: u8) {
+        let mut data = if mask == 0 {
+            profile::key(0, 0)
+        } else if self.runtime.mode == Mode::Auto {
+            profile::key(self.runtime.slot, self.runtime.revision)
+        } else if let Some(p) = self.profiles.iter().find(|p| p.slot == self.signal_slot) {
+            profile::key(p.slot, p.revision)
+        } else {
+            self.error = "Select a saved profile".into();
+            return;
+        };
+        data.push(mask);
+        self.send(Work::Command(14, data));
+    }
+}
+
+fn choose_profile(ui: &mut egui::Ui, id: &str, profiles: &[Summary], selected: &mut u8) {
+    let name = profiles
+        .iter()
+        .find(|p| p.slot == *selected)
+        .map_or("Select profile", |p| p.name.as_str());
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(name)
+        .show_ui(ui, |ui| {
+            for p in profiles {
+                ui.selectable_value(selected, p.slot, &p.name);
+            }
+        });
+}
+
+fn gain(ui: &mut egui::Ui, label: &str, gain: &mut u8) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(label);
+        egui::ComboBox::from_id_salt(label)
+            .selected_text(format!("{gain}×"))
+            .show_ui(ui, |ui| {
+                for value in GAINS {
+                    ui.selectable_value(gain, value, format!("{value}×"));
+                }
+            });
+    });
+}
+
+fn tenth_hz(ui: &mut egui::Ui, label: &str, value: &mut u16, range: std::ops::RangeInclusive<f32>) {
+    let mut n = *value as i16;
+    signed_tenth(ui, label, &mut n, range, " Hz");
+    *value = n as u16;
+}
+
+fn signed_tenth(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut i16,
+    range: std::ops::RangeInclusive<f32>,
+    unit: &str,
+) {
+    let mut shown = f32::from(*value) / 10.;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(label);
+        if ui
+            .add(
+                egui::DragValue::new(&mut shown)
+                    .range(range)
+                    .speed(0.1)
+                    .fixed_decimals(1)
+                    .suffix(unit),
+            )
+            .changed()
+        {
+            *value = (shown * 10.).round() as i16;
+        }
+    });
+}
+
+fn peak(ui: &mut egui::Ui, label: &str, value: &mut f32) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(label);
+        ui.add(
+            egui::DragValue::new(value)
+                .speed(0.0001)
+                .max_decimals(8)
+                .suffix(" mV²/Hz"),
+        );
+    });
+}

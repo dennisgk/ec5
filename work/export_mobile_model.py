@@ -20,6 +20,10 @@ moving = []
 for obj in list(bpy.context.scene.objects):
     if obj.type != "MESH":
         continue
+    if any(collection.name.startswith("08  SuperHandy") for collection in obj.users_collection):
+        continue
+    if obj.name.startswith("Battery input |"):
+        continue
     if any(collection.name.startswith("09 ") for collection in obj.users_collection):
         continue
     # Retain assembly geometry; omit sub-3 mm electronic and screw detail.
@@ -45,6 +49,7 @@ def join(objects, name):
         modifier = obj.modifiers.new("Mobile mesh reduction", "DECIMATE")
         modifier.ratio = 50000 / len(obj.data.polygons)
         bpy.ops.object.modifier_apply(modifier=modifier.name)
+    obj.data.validate(verbose=False, clean_customdata=False)
     return obj
 
 fixed_mesh = join(fixed, "FixedAssembly")

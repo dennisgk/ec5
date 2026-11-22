@@ -1,0 +1,264 @@
+#include "mobile_profile.h"
+#include "autoconfig.h"
+#include "emg_signal.h"
+#include "serial_frame.h"
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef EC5_PROFILE_DIRECTORY
+#define EC5_PROFILE_DIRECTORY "/sdcard"
+#endif
+#define CATALOG_PATH EC5_PROFILE_DIRECTORY "/profiles.dat"
+#define CATALOG_TEMP EC5_PROFILE_DIRECTORY "/profiles.tmp"
+#define CATALOG_BACKUP EC5_PROFILE_DIRECTORY "/profiles.bak"
+#define CATALOG_MAX (9 + MOBILE_PROFILE_COUNT * (6 + MOBILE_PROFILE_BYTES))
+
+static mobile_profile profiles[MOBILE_PROFILE_COUNT];
+static unsigned count;
+static bool loaded, loaded_from_backup;
+
+static bool valid_name(const uint8_t *name, size_t length)
+{
+    if (!length || length > 32 || name[0] == ' ' || name[length - 1] == ' ') {
+        return false;
+    }
+    for (size_t i = 0; i < length;) {
+        unsigned c = name[i++], extra = 0, minimum = 0;
+        if (c >= 0xc2 && c <= 0xdf) {
+            c &= 0x1f;
+            extra = 1;
+            minimum = 0x80;
+        } else if (c >= 0xe0 && c <= 0xef) {
+            c &= 0x0f;
+            extra = 2;
+            minimum = 0x800;
+        } else if (c >= 0xf0 && c <= 0xf4) {
+            c &= 7;
+            extra = 3;
+            minimum = 0x10000;
+        } else if (c < 32 || c >= 127) {
+            return false;
+        }
+        if (extra > length - i) {
+            return false;
+        }
+        for (unsigned n = 0; n < extra; ++n) {
+            if ((name[i] & 0xc0) != 0x80) {
+                return false;
+            }
+            c = (c << 6) | (name[i++] & 0x3f);
+        }
+        if (c < minimum || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff) ||
+            (c >= 0x80 && c <= 0x9f)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool mobile_profile_decode(const uint8_t *data, size_t size, mobile_profile_settings *s)
+{
+    if (size < 2 || size > MOBILE_PROFILE_BYTES || (data[0] != 1 && data[0] != 2) ||
+        data[1] > size - 2 || !valid_name(data + 2, data[1])) {
+        return false;
+    }
+    const uint8_t *p = data + 2 + data[1], *end = data + size;
+    *s = (mobile_profile_settings){0};
+    if (end - p < 8) {
+        return false;
+    }
+    s->board = p[0];
+    s->hardware = (board_config){.ina_gain = p[1],
+                                 .adc_gain = p[2],
+                                 .high_pass = read_u16(p + 3),
+                                 .low_pass = read_u16(p + 5)};
+    unsigned notches = p[7];
+    p += 8;
+    if (s->board > 1 || emg_gain_code(s->hardware.ina_gain) < 0 ||
+        emg_gain_code(s->hardware.adc_gain) < 0 || s->hardware.high_pass < 33 ||
+        s->hardware.high_pass > 709 || s->hardware.low_pass < 1520 || s->hardware.low_pass > 4500 ||
+        notches > MAX_NOTCH_FILTERS || (size_t)(end - p) < 6 * notches + 1) {
+        return false;
+    }
+    s->processing.notch_enabled = notches != 0;
+    s->processing.notch_count = (uint8_t)notches;
+    for (unsigned n = 0; n < notches; ++n, p += 6) {
+        uint16_t hz = read_u16(p), width = read_u16(p + 2);
+        int16_t db = (int16_t)read_u16(p + 4);
+        if (hz < 10 || hz > 4990 || width < 1 || width > 1000 || width >= 2 * hz ||
+            width >= 2 * (5000 - hz) || db < -600 || db > -1) {
+            return false;
+        }
+        s->processing.notches[n] = (notch_filter_config){true, hz, width, db};
+    }
+    s->range_count = *p++;
+    unsigned tail_size = data[0] == 2 ? 25 : 22;
+    if (s->range_count > MAX_IGNORE_RANGES || (size_t)(end - p) != 8 * s->range_count + tail_size) {
+        return false;
+    }
+    for (unsigned n = 0; n < s->range_count; ++n, p += 8) {
+        float low = read_float(p), high = read_float(p + 4);
+        if (!isfinite(low) || !isfinite(high) || low < 0 || low >= high || high > 500) {
+            return false;
+        }
+        s->ranges[n] = (ignore_range){true, low, high};
+    }
+    s->curve.threshold = read_float(p);
+    s->curve.maximum = read_float(p + 4);
+    s->curve.velocity = (int16_t)read_u16(p + 8);
+    s->curve.maximum_velocity = (int16_t)read_u16(p + 10);
+    s->processing.integration_ms = read_u16(p + 12);
+    s->processing.hop = read_u16(p + 14);
+    s->processing.window = p[16];
+    s->processing.remove_mean = p[17];
+    s->maximum_angle = read_float(p + 18);
+    if (data[0] == 2) {
+        uint16_t interval = read_u16(p + 23);
+        if (p[22] > 1 || interval < 100) {
+            return false;
+        }
+        s->resend_ms = p[22] ? interval : 0;
+    }
+    int min = s->curve.velocity, max = s->curve.maximum_velocity;
+    unsigned hop = s->processing.hop, integration = s->processing.integration_ms;
+    return isfinite(s->curve.threshold) && isfinite(s->curve.maximum) && s->curve.threshold > 0 &&
+           s->curve.maximum > s->curve.threshold && abs(min) <= 500 && abs(max) <= 500 &&
+           min * max >= 0 && integration >= 10 && integration <= 1000 &&
+           (hop == 64 || hop == 128 || hop == 256) && p[16] <= 1 && p[17] <= 1 &&
+           isfinite(s->maximum_angle) && s->maximum_angle > 0 && s->maximum_angle <= 180;
+}
+
+static int read_catalog(const char *path)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        return errno == ENOENT ? 0 : -1;
+    }
+    uint8_t *data = malloc(CATALOG_MAX + 1);
+    if (!data) {
+        fclose(file);
+        return -1;
+    }
+    size_t size = fread(data, 1, CATALOG_MAX + 1, file);
+    bool good = !ferror(file) && size >= 9 && size <= CATALOG_MAX && !memcmp(data, "BFP1", 4) &&
+                data[4] <= MOBILE_PROFILE_COUNT &&
+                read_u32(data + size - 4) == serial_crc(0, data, size - 4);
+    fclose(file);
+    const uint8_t *p = data + 5, *end = good ? data + size - 4 : p;
+    for (unsigned n = 0; good && n < data[4]; ++n) {
+        if (end - p < 6) {
+            good = false;
+            break;
+        }
+        uint32_t revision = read_u32(p);
+        uint16_t length = read_u16(p + 4);
+        p += 6;
+        mobile_profile_settings settings;
+        if (!revision || (size_t)(end - p) < length ||
+            !mobile_profile_decode(p, length, &settings)) {
+            good = false;
+            break;
+        }
+        for (unsigned i = 0; i < n; ++i) {
+            const uint8_t *previous = profiles[i].bytes;
+            if (previous[1] == p[1] && !memcmp(previous + 2, p + 2, p[1])) {
+                good = false;
+                break;
+            }
+        }
+        profiles[n].size = length;
+        profiles[n].revision = revision;
+        memcpy(profiles[n].bytes, p, length);
+        p += length;
+    }
+    good = good && p == end;
+    count = good ? data[4] : 0;
+    free(data);
+    return good ? 1 : -1;
+}
+
+uint8_t mobile_profiles_open(void)
+{
+    if (loaded) {
+        return STATUS_OK;
+    }
+    if (!sd_mount_card()) {
+        return STATUS_STORAGE;
+    }
+    int primary = read_catalog(CATALOG_PATH);
+    if (primary == 1) {
+        loaded = true;
+    } else {
+        int backup = read_catalog(CATALOG_BACKUP);
+        loaded_from_backup = backup == 1;
+        loaded = backup == 1 || (primary == 0 && backup == 0);
+    }
+    return loaded ? STATUS_OK : STATUS_STORAGE;
+}
+
+unsigned mobile_profiles_count(void)
+{
+    return count;
+}
+
+const mobile_profile *mobile_profile_get(unsigned slot)
+{
+    return slot && slot <= count ? &profiles[slot - 1] : NULL;
+}
+
+uint8_t mobile_profile_save(unsigned slot, uint32_t expected_revision, const uint8_t *data,
+                            size_t size, uint8_t *saved_slot, uint32_t *saved_revision)
+{
+    mobile_profile_settings settings;
+    if (!mobile_profile_decode(data, size, &settings)) {
+        return STATUS_INVALID;
+    }
+    if (!slot && expected_revision == 0 && count < MOBILE_PROFILE_COUNT) {
+        slot = count + 1;
+    } else if (!slot || slot > count || profiles[slot - 1].revision != expected_revision ||
+               expected_revision == UINT32_MAX) {
+        return STATUS_CANCELLED;
+    }
+    for (unsigned n = 0; n < count; ++n) {
+        const uint8_t *other = profiles[n].bytes;
+        if (n + 1 != slot && other[1] == data[1] && !memcmp(other + 2, data + 2, data[1])) {
+            return STATUS_INVALID;
+        }
+    }
+    uint8_t *image = malloc(CATALOG_MAX);
+    if (!image) {
+        return STATUS_INTERNAL;
+    }
+    memcpy(image, "BFP1", 4);
+    unsigned next_count = slot > count ? slot : count;
+    image[4] = (uint8_t)next_count;
+    uint8_t *out = image + 5;
+    for (unsigned n = 1; n <= next_count; ++n) {
+        const mobile_profile *existing = &profiles[n - 1];
+        bool changed = n == slot;
+        uint16_t length = changed ? (uint16_t)size : existing->size;
+        write_u32(&out, changed ? expected_revision + 1 : existing->revision);
+        write_u16(&out, length);
+        memcpy(out, changed ? data : existing->bytes, length);
+        out += length;
+    }
+    uint32_t crc = serial_crc(0, image, out - image);
+    write_u32(&out, crc);
+    bool saved = sd_replace_file(CATALOG_PATH, CATALOG_TEMP,
+                                 loaded_from_backup ? NULL : CATALOG_BACKUP, image, out - image);
+    free(image);
+    if (!saved) {
+        return STATUS_STORAGE;
+    }
+    loaded_from_backup = false;
+    mobile_profile *profile = &profiles[slot - 1];
+    profile->size = (uint16_t)size;
+    profile->revision = expected_revision + 1;
+    memcpy(profile->bytes, data, size);
+    count = next_count;
+    *saved_slot = (uint8_t)slot;
+    *saved_revision = profile->revision;
+    return STATUS_OK;
+}

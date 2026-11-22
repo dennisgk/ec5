@@ -89,6 +89,38 @@ int main(void)
     assert(v == 0); // Braking must not wait for the acceleration slew limiter.
     angle_math_step(&a, 0, NAN, true, &v);
     assert(v == 0);
+    // Both modes share inward-only entry recovery and the same feedback guard.
+    a = (angle_state){.config = {1, 1, -30, 180, 40, 720, 7200, 0.5f},
+                      .enabled = true,
+                      .mobile_limits = true,
+                      .recovering = true};
+    angle_math_step(&a, -1 / 57.295779513f, 0, true, &v);
+    assert(v > 0 && a.recovering);
+    angle_math_step(&a, 0, 0, true, &v);
+    assert(v == 0 && !a.recovering);
+    a.automatic = true;
+    a.automatic_maximum = 90;
+    a.target = 90;
+    a.recovering = true;
+    angle_math_step(&a, 91 / 57.295779513f, 0, true, &v);
+    assert(v < 0 && a.recovering);
+    angle_math_step(&a, 90 / 57.295779513f, 0, true, &v);
+    assert(v == 0 && !a.recovering);
+    angle_math_auto_target(&a, true, true, 5);
+    assert(a.target == 90);
+    angle_math_auto_target(&a, true, false, -5);
+    assert(a.target == 90);
+    angle_math_auto_target(&a, true, true, -5);
+    assert(a.target < 90);
+    float last_target = a.target;
+    angle_math_auto_target(&a, true, true, 0);
+    assert(a.target == last_target);
+    angle_math_auto_target(&a, false, false, -5);
+    assert(fabsf(a.target - a.measured) < 1e-4f);
+    last_target = a.target;
+    a.measured -= 1;
+    angle_math_auto_target(&a, false, false, -5);
+    assert(a.target == last_target);
     puts("Angle ratio, direction, acceleration, limits, stale feedback and validation passed");
     return 0;
 }

@@ -1,6 +1,11 @@
-use crate::protocol::{self, State};
+use crate::profile::{self, Profile, Summary};
+use crate::protocol::{self, Runtime, State};
+use crate::signals::{Assembly, Batch};
 use btleplug::{
-    api::{Central, Characteristic, Manager as _, Peripheral as _, ScanFilter, WriteType},
+    api::{
+        Central, Characteristic, Manager as _, Peripheral as _, ScanFilter, ValueNotification,
+        WriteType,
+    },
     platform::{Manager, Peripheral},
 };
 use crossbeam_channel::{Receiver, Sender, bounded};
@@ -18,6 +23,13 @@ pub enum Work {
     Connect(String),
     Disconnect,
     Command(u8, Vec<u8>),
+    ListProfiles,
+    ReadProfile(u8, u32),
+    SaveProfile {
+        slot: u8,
+        revision: u32,
+        profile: Profile,
+    },
     Configure {
         ratio: f32,
         direction: i8,
@@ -32,25 +44,33 @@ pub enum Event {
     Settings([f32; 8]),
     Disconnected,
     State(State),
+    Runtime(Runtime),
+    Profiles(Vec<Summary>),
+    ProfileLoaded(Summary, Profile),
+    ProfileSaved(Summary),
     Error(String),
     Done,
 }
 pub struct Ble {
     requests: mpsc::Sender<Work>,
     target: watch::Sender<Option<f32>>,
+    stop: watch::Sender<u64>,
     pub events: Receiver<Event>,
+    pub samples: Receiver<Batch>,
 }
 impl Ble {
     pub fn new() -> Self {
         let (requests, jobs) = mpsc::channel(16);
         let (target, targets) = watch::channel(None);
+        let (stop, stops) = watch::channel(0);
         let (events, received) = bounded(64);
+        let (samples, sample_rx) = bounded(32);
         std::thread::spawn(move || {
             match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
             {
-                Ok(runtime) => runtime.block_on(worker(jobs, targets, events)),
+                Ok(runtime) => runtime.block_on(worker(jobs, targets, stops, events, samples)),
                 Err(error) => {
                     let _ = events.try_send(Event::Error(error.to_string()));
                 }
@@ -59,10 +79,18 @@ impl Ble {
         Self {
             requests,
             target,
+            stop,
             events: received,
+            samples: sample_rx,
         }
     }
     pub fn send(&self, work: Work) -> Result<(), String> {
+        if matches!(&work, Work::Command(7, data) if data.is_empty()) {
+            self.target.send_replace(None);
+            self.stop
+                .send_modify(|generation| *generation = generation.wrapping_add(1));
+            return Ok(());
+        }
         self.requests
             .try_send(work)
             .map_err(|_| "Bluetooth command queue is busy".into())
@@ -77,26 +105,54 @@ struct Link {
     notifications:
         std::pin::Pin<Box<dyn futures::Stream<Item = btleplug::api::ValueNotification> + Send>>,
     next_id: u16,
+    assembly: Assembly,
+    samples: Sender<Batch>,
+    stop: watch::Receiver<u64>,
 }
 impl Link {
+    fn forward(&mut self, notification: &ValueNotification, events: &Sender<Event>) {
+        if notification.uuid == protocol::STATE {
+            if let Ok(state) = State::decode(&notification.value) {
+                let _ = events.try_send(Event::State(state));
+            }
+        } else if notification.uuid == protocol::MODE {
+            if let Ok(state) = Runtime::decode(&notification.value) {
+                let _ = events.try_send(Event::Runtime(state));
+            }
+        } else if notification.uuid == protocol::STREAM
+            && let Some(batch) = self.assembly.push(&notification.value)
+        {
+            let _ = self.samples.try_send(batch);
+        }
+    }
+
     async fn send(
         &mut self,
         operation: u8,
         payload: &[u8],
         events: &Sender<Event>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<u8>, String> {
         self.next_id = self
             .next_id
             .checked_add(1)
             .ok_or("BLE command IDs exhausted; reconnect")?;
         let id = self.next_id;
         let bytes = protocol::command(operation, id, payload)?;
-        tokio::time::timeout(
-            Duration::from_secs(3),
+        let mut stop = self.stop.clone();
+        let exchange = tokio::time::timeout(
+            Duration::from_secs(if operation == 12 { 8 } else { 3 }),
             self.exchange_result(&bytes, operation, id, events),
-        )
-        .await
-        .map_err(|_| {
+        );
+        let result = if operation == 7 {
+            exchange.await
+        } else {
+            tokio::select! {
+                biased;
+                _ = stop.changed() => return Err("Command interrupted by Stop".into()),
+                result = exchange => result,
+            }
+        };
+        result.map_err(|_| {
             "BLE command result timed out; read current state before retrying".to_owned()
         })?
     }
@@ -107,23 +163,18 @@ impl Link {
         operation: u8,
         id: u16,
         events: &Sender<Event>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<u8>, String> {
         self.peripheral
             .write(&self.command, bytes, WriteType::WithResponse)
             .await
             .map_err(|e| e.to_string())?;
         while let Some(notification) = self.notifications.next().await {
-            if notification.uuid == protocol::STATE {
-                if let Ok(state) = State::decode(&notification.value) {
-                    let _ = events.try_send(Event::State(state));
-                }
-                continue;
-            }
             if notification.uuid != protocol::RESULT {
+                self.forward(&notification, events);
                 continue;
             }
             let result = notification.value;
-            if result.len() != 5 || result[0] != 1 {
+            if !(5..=20).contains(&result.len()) || result[0] != 1 {
                 return Err("Invalid BLE command result".into());
             }
             if u16::from_le_bytes([result[2], result[3]]) != id {
@@ -133,24 +184,142 @@ impl Link {
                 return Err("BLE response operation mismatch".into());
             }
             if result[4] == 0 {
-                return Ok(());
+                return Ok(result[5..].to_vec());
             }
             let reason = match result[4] {
-                1 => "Invalid angle settings or target",
-                6 => {
-                    "Not ready: stop hold before applying settings; calibrate with fresh CAN feedback before enabling"
-                }
+                1 => "Invalid settings, profile name already in use, or malformed request",
+                3 => "EMG 0 did not pass configuration readback",
+                4 => "EMG 1 did not pass configuration readback",
+                6 => "Not ready: stop the active mode, and calibrate before enabling motion",
                 7 => "Motor/CAN fault",
-                12 => "Request superseded by a newer command",
-                13 => "Enable Bluetooth control from USB first",
+                10 => "EMG acquisition core is unavailable",
+                12 => "Request canceled or profile changed. Refresh the profile list",
+                13 => "Bluetooth does not own control",
+                14 => "SD card or profile catalog unavailable",
                 _ => "Controller rejected command",
             };
             return Err(format!("{reason} (code {})", result[4]));
         }
         Err("Bluetooth connection closed; onboard mode remains active".into())
     }
+
+    async fn profile_bytes(
+        &mut self,
+        id: u8,
+        full: bool,
+        events: &Sender<Event>,
+    ) -> Result<Vec<u8>, String> {
+        let mut blob = Vec::new();
+        let mut expected = None;
+        loop {
+            let offset = (blob.len() as u16).to_le_bytes();
+            let reply = self.send(9, &[id, offset[0], offset[1]], events).await?;
+            if reply.len() < 3 {
+                return Err("Empty profile chunk".into());
+            }
+            let size = u16::from_le_bytes([reply[0], reply[1]]) as usize;
+            if !(7..=profile::MAX_BYTES + 4).contains(&size)
+                || expected.is_some_and(|n| n != size)
+                || blob.len() + reply.len() - 2 > size
+            {
+                return Err("Invalid profile chunk length".into());
+            }
+            expected = Some(size);
+            blob.extend_from_slice(&reply[2..]);
+            if blob.len() == size
+                || (!full && blob.len() >= 6 && blob.len() >= 6 + blob[5] as usize)
+            {
+                return Ok(blob);
+            }
+        }
+    }
+
+    async fn list_profiles(&mut self, events: &Sender<Event>) -> Result<(), String> {
+        let reply = self.send(8, &[], events).await?;
+        if reply.len() != 1 || reply[0] > profile::MAX_PROFILES {
+            return Err("Invalid profile count".into());
+        }
+        let mut profiles = Vec::with_capacity(reply[0] as usize);
+        for slot in 1..=reply[0] {
+            let bytes = self.profile_bytes(slot, false, events).await?;
+            profiles.push(profile_summary(slot, &bytes)?);
+        }
+        let _ = events.try_send(Event::Profiles(profiles));
+        Ok(())
+    }
+
+    async fn load_profile(
+        &mut self,
+        slot: u8,
+        revision: u32,
+        events: &Sender<Event>,
+    ) -> Result<(), String> {
+        let bytes = self.profile_bytes(slot, true, events).await?;
+        let summary = profile_summary(slot, &bytes)?;
+        if summary.revision != revision {
+            return Err("Profile changed. Refresh the profile list".into());
+        }
+        let profile = Profile::decode(&bytes[4..])?;
+        let _ = events.try_send(Event::ProfileLoaded(summary, profile));
+        Ok(())
+    }
+
+    async fn save_profile(
+        &mut self,
+        slot: u8,
+        revision: u32,
+        profile: Profile,
+        events: &Sender<Event>,
+    ) -> Result<(), String> {
+        let data = profile.encode()?;
+        let mut begin = profile::key(slot, revision);
+        begin.extend((data.len() as u16).to_le_bytes());
+        self.send(10, &begin, events).await?;
+        for (index, bytes) in data.chunks(14).enumerate() {
+            let mut part = ((index * 14) as u16).to_le_bytes().to_vec();
+            part.extend(bytes);
+            self.send(11, &part, events).await?;
+        }
+        let result = self.send(12, &[], events).await?;
+        if result.len() != 5
+            || !(1..=profile::MAX_PROFILES).contains(&result[0])
+            || (slot != 0 && slot != result[0])
+        {
+            return Err("Invalid profile commit result".into());
+        }
+        let _ = events.try_send(Event::ProfileSaved(Summary {
+            slot: result[0],
+            revision: u32::from_le_bytes(result[1..].try_into().unwrap()),
+            name: profile.name.trim().to_owned(),
+        }));
+        Ok(())
+    }
 }
-async fn connect(peripheral: Peripheral) -> Result<(Link, String, State, [f32; 8]), String> {
+
+fn profile_summary(slot: u8, bytes: &[u8]) -> Result<Summary, String> {
+    if bytes.len() < 6 || ![profile::LEGACY_VERSION, profile::VERSION].contains(&bytes[4]) {
+        return Err("Invalid profile header".into());
+    }
+    let revision = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+    let name = std::str::from_utf8(
+        bytes
+            .get(6..6 + bytes[5] as usize)
+            .ok_or("Truncated profile name")?,
+    )
+    .map_err(|_| "Invalid UTF-8 profile name")?;
+    profile::validate_name(name)?;
+    Ok(Summary {
+        slot,
+        revision,
+        name: name.into(),
+    })
+}
+
+async fn connect(
+    peripheral: Peripheral,
+    samples: Sender<Batch>,
+    stop: watch::Receiver<u64>,
+) -> Result<(Link, String, State, Runtime, [f32; 8]), String> {
     let result = async {
         peripheral.connect().await.map_err(|e| e.to_string())?;
         peripheral
@@ -190,6 +359,16 @@ async fn connect(peripheral: Peripheral) -> Result<(Link, String, State, [f32; 8
             .subscribe(&get(protocol::STATE)?)
             .await
             .map_err(|e| e.to_string())?;
+        let mode = get(protocol::MODE)?;
+        peripheral
+            .subscribe(&mode)
+            .await
+            .map_err(|e| e.to_string())?;
+        peripheral
+            .subscribe(&get(protocol::STREAM)?)
+            .await
+            .map_err(|e| e.to_string())?;
+        let runtime = Runtime::decode(&peripheral.read(&mode).await.map_err(|e| e.to_string())?)?;
         let state = State::decode(
             &peripheral
                 .read(&get(protocol::STATE)?)
@@ -223,9 +402,13 @@ async fn connect(peripheral: Peripheral) -> Result<(Link, String, State, [f32; 8
                 command,
                 notifications,
                 next_id: 0,
+                assembly: Assembly::default(),
+                samples,
+                stop,
             },
             name,
             state,
+            runtime,
             settings,
         ))
     }
@@ -238,7 +421,9 @@ async fn connect(peripheral: Peripheral) -> Result<(Link, String, State, [f32; 8
 async fn worker(
     mut jobs: mpsc::Receiver<Work>,
     mut targets: watch::Receiver<Option<f32>>,
+    mut stops: watch::Receiver<u64>,
     events: Sender<Event>,
+    samples: Sender<Batch>,
 ) {
     let mut devices = BTreeMap::<String, Peripheral>::new();
     let mut link: Option<Link> = None;
@@ -248,6 +433,16 @@ async fn worker(
         let work = if let Some(active) = &mut link {
             tokio::select! {
                 biased;
+                changed = stops.changed() => {
+                    if changed.is_err() { return; }
+                    active.stop.borrow_and_update();
+                    targets.borrow_and_update();
+                    if let Err(error) = active.send(7, &[], &events).await {
+                        let _ = events.try_send(Event::Error(error));
+                    }
+                    let _ = events.try_send(Event::Done);
+                    continue;
+                }
                 job = jobs.recv() => job,
                 _ = health.tick() => {
                     if !active.peripheral.is_connected().await.unwrap_or(false) {
@@ -267,11 +462,7 @@ async fn worker(
                 }
                 notification = active.notifications.next() => {
                     match notification {
-                        Some(n) if n.uuid == protocol::STATE => match State::decode(&n.value) {
-                            Ok(state) => { let _ = events.try_send(Event::State(state)); }
-                            Err(e) => { let _ = events.try_send(Event::Error(e)); }
-                        },
-                        Some(_) => {},
+                        Some(n) => active.forward(&n, &events),
                         None => { link = None; let _ = events.try_send(Event::Disconnected); }
                     }
                     continue;
@@ -331,14 +522,18 @@ async fn worker(
                     let _ = old.peripheral.disconnect().await;
                 }
                 if let Some(peripheral) = devices.get(&key) {
-                    match tokio::time::timeout(Duration::from_secs(15), connect(peripheral.clone()))
-                        .await
+                    match tokio::time::timeout(
+                        Duration::from_secs(15),
+                        connect(peripheral.clone(), samples.clone(), stops.clone()),
+                    )
+                    .await
                     {
-                        Ok(Ok((new, name, state, settings))) => {
+                        Ok(Ok((new, name, state, runtime, settings))) => {
                             link = Some(new);
                             targets.borrow_and_update();
                             let _ = events.try_send(Event::Connected(name));
                             let _ = events.try_send(Event::State(state));
+                            let _ = events.try_send(Event::Runtime(runtime));
                             let _ = events.try_send(Event::Settings(settings));
                             Ok(())
                         }
@@ -360,7 +555,23 @@ async fn worker(
                 Ok(())
             }
             Work::Command(op, data) => match &mut link {
-                Some(active) => active.send(op, &data, &events).await,
+                Some(active) => active.send(op, &data, &events).await.map(|_| ()),
+                None => Err("Not connected".into()),
+            },
+            Work::ListProfiles => match &mut link {
+                Some(active) => active.list_profiles(&events).await,
+                None => Err("Not connected".into()),
+            },
+            Work::ReadProfile(slot, revision) => match &mut link {
+                Some(active) => active.load_profile(slot, revision, &events).await,
+                None => Err("Not connected".into()),
+            },
+            Work::SaveProfile {
+                slot,
+                revision,
+                profile,
+            } => match &mut link {
+                Some(active) => active.save_profile(slot, revision, profile, &events).await,
                 None => Err("Not connected".into()),
             },
             Work::Configure {

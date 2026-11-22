@@ -21,7 +21,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 #define CONFIG_PATH "/sdcard/autoconfig.json"
 #if !defined(CONFIG_FATFS_LFN_HEAP) && !defined(CONFIG_FATFS_LFN_STACK)
@@ -34,7 +33,7 @@ static bool mounted;
 static char *upload;
 static size_t upload_size, upload_received;
 static atomic_uint last_error;
-static bool mount_card(void)
+bool sd_mount_card(void)
 {
     if (mounted) {
         return true;
@@ -76,7 +75,7 @@ uint8_t autoconfig_begin(uint16_t size)
     if (!size || size > AUTOCONFIG_MAX) {
         return STATUS_INVALID;
     }
-    if (!mount_card()) {
+    if (!sd_mount_card()) {
         return STATUS_STORAGE;
     }
     upload = calloc((size_t)size + 1, 1);
@@ -103,41 +102,7 @@ uint8_t autoconfig_commit(void)
         autoconfig_cancel();
         return STATUS_INVALID;
     }
-    FILE *file = fopen(TEMP_PATH, "wb");
-    bool good = false;
-    if (file) {
-        good = fwrite(upload, 1, upload_size, file) == upload_size;
-        good = fflush(file) == 0 && good;
-        good = fsync(fileno(file)) == 0 && good;
-        good = fclose(file) == 0 && good;
-    }
-    if (good) {
-        file = fopen(TEMP_PATH, "rb");
-        good = file != NULL;
-        char bytes[256];
-        size_t offset = 0;
-        while (file && offset < upload_size && good) {
-            size_t count = upload_size - offset;
-            if (count > sizeof(bytes)) {
-                count = sizeof(bytes);
-            }
-            good = fread(bytes, 1, count, file) == count && !memcmp(bytes, upload + offset, count);
-            offset += count;
-        }
-        if (file) {
-            fclose(file);
-        }
-    }
-    if (good) {
-        struct stat st;
-        if (stat(CONFIG_PATH, &st) == 0) {
-            good = (unlink(BACKUP_PATH) == 0 || errno == ENOENT) &&
-                   rename(CONFIG_PATH, BACKUP_PATH) == 0;
-        }
-        if (good) {
-            good = rename(TEMP_PATH, CONFIG_PATH) == 0;
-        }
-    }
+    bool good = sd_replace_file(CONFIG_PATH, TEMP_PATH, BACKUP_PATH, upload, upload_size);
     atomic_store(&last_error, good ? 0 : errno ? errno : EIO);
     autoconfig_cancel();
     return good ? STATUS_OK : STATUS_STORAGE;
@@ -152,13 +117,13 @@ uint8_t autoconfig_delete(void)
     emg_detection_config curve = {.threshold = 0.001f, .maximum = 0.01f};
     emg_control_adjust(0, false, &curve);
     emg_control_adjust(1, false, &curve);
-    if (!mount_card()) {
+    if (!sd_mount_card()) {
         return STATUS_STORAGE;
     }
     bool good = true;
     const char *paths[] = {CONFIG_PATH, BACKUP_PATH, TEMP_PATH};
     for (unsigned i = 0; i < 3; ++i) {
-        if (unlink(paths[i]) != 0 && errno != ENOENT) {
+        if (remove(paths[i]) != 0 && errno != ENOENT) {
             good = false;
         }
     }
@@ -188,7 +153,7 @@ static char *read_file(const char *path, size_t *size)
 }
 void autoconfig_boot(void)
 {
-    if (!mount_card()) {
+    if (!sd_mount_card()) {
         return;
     }
     saved_config c;

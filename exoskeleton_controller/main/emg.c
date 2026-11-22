@@ -7,12 +7,14 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "mobile_stream.h"
 #include "telemetry.h"
 #include <string.h>
 
 #define PROCESS_CAPACITY 128
 typedef struct {
     board_config boards[2];
+    unsigned verify_mask;
     bool reset, restart;
 } configuration_job;
 
@@ -32,6 +34,7 @@ static uint32_t process_head[2], process_tail[2];
 static uint32_t raw_overwrites[2], processing_overruns[2], max_drain_us;
 static float scales[2];
 static int control_board = -1;
+static unsigned profile_board;
 static emg_detection_config detection_configs[2];
 static struct {
     bool ready, detected;
@@ -127,7 +130,7 @@ static uint8_t apply_configuration(const configuration_job *job)
             return STATUS_LP_FAULT;
         }
     }
-    uint32_t changed = restarted || job->reset ? 3 : 0;
+    uint32_t changed = restarted || job->reset ? 3 : job->verify_mask;
     capture_board_request request[2];
     for (unsigned b = 0; b < 2; ++b) {
         board_config next = job->boards[b], old = emg_board(b);
@@ -320,7 +323,7 @@ static void processing_task(void *unused)
                             state->spectrum.frame,
                             peak,
                             (detected ? 1u : 0) | (selected ? 2u : 0) | (request ? 4u : 0),
-                            request ? velocity : 0,
+                            velocity,
                         };
                     }
                     if (state->integrated.ready &&
@@ -343,6 +346,10 @@ static void processing_task(void *unused)
                         for (unsigned n = 0; n < count; ++n) {
                             telemetry_append(2 + b, &filtered[n], sizeof(filtered[n]), epoch);
                         }
+                    } else if (mobile_stream_mask() & 2) {
+                        for (unsigned n = 0; n < count; ++n) {
+                            mobile_stream_record(2 + b, &filtered[n], epoch);
+                        }
                     }
                     for (unsigned n = 0; n < integrated_count; ++n) {
                         telemetry_append(4 + b, &integrated[n], sizeof(integrated[n]), epoch);
@@ -359,6 +366,10 @@ static void processing_task(void *unused)
                         memcpy(spectrum.power, state->spectrum.power, sizeof(spectrum.power));
                         telemetry_append(6 + b, &spectrum, sizeof(spectrum), epoch);
                         if (decision.frame) {
+                            mobile_stream_record(8 + b, &decision, epoch);
+                            if (!(decision.flags & 4)) {
+                                decision.velocity = 0;
+                            }
                             telemetry_append(8 + b, &decision, sizeof(decision), epoch);
                             telemetry_flush(8 + b);
                         }
@@ -647,6 +658,58 @@ uint8_t emg_ignore_adjust(bool enabled, unsigned count, const ignore_range *rang
     telemetry_changed();
     portEXIT_CRITICAL(&state_lock);
     return STATUS_OK;
+}
+
+uint8_t emg_profile_apply(unsigned b, board_config hardware, processing_config processing,
+                          emg_detection_config curve, const ignore_range *ranges, unsigned count)
+{
+    emg_control_disable();
+    configuration_job job = {
+        .boards = {emg_board(0), emg_board(1)}, .verify_mask = 1u << b, .restart = true};
+    job.boards[b] = hardware;
+    job.boards[b].active = true;
+    job.boards[1 - b].active = false;
+    capture_store(&capture_bridge_memory()->resend_ms[0], 0);
+    capture_store(&capture_bridge_memory()->resend_ms[1], 0);
+    uint8_t result = submit(&job);
+    if (result != STATUS_OK) {
+        return result;
+    }
+    if (!emg_board(b).configured) {
+        return STATUS_HARDWARE_0 + b;
+    }
+    result = emg_ignore_adjust(count != 0, count, ranges);
+    if (result != STATUS_OK) {
+        return result;
+    }
+    portENTER_CRITICAL(&state_lock);
+    profile_board = b;
+    processing.revision = processors[b].revision;
+    processing.fourier_enabled = processing.integration_enabled = true;
+    processors[b] = processing;
+    curve.revision = detection_configs[b].revision + 1;
+    memcpy(curve.excluded, ignore_mask, sizeof(curve.excluded));
+    detection_configs[b] = curve;
+    invalidate(b);
+    portEXIT_CRITICAL(&state_lock);
+    xTaskNotifyGive(processing_task_handle);
+    return STATUS_OK;
+}
+
+emg_profile_decision emg_profile_latest(void)
+{
+    uint64_t now = (uint64_t)esp_timer_get_time();
+    portENTER_CRITICAL(&state_lock);
+    unsigned b = profile_board;
+    emg_profile_decision result = {
+        .valid = boards[b].active && boards[b].configured &&
+                 processing_result_fresh(detections[b].ready, now, detections[b].published_us,
+                                         (uint64_t)(processors[b].hop + 100) * 1000),
+        .velocity = detections[b].velocity,
+        .published_us = detections[b].published_us,
+    };
+    portEXIT_CRITICAL(&state_lock);
+    return result;
 }
 
 uint8_t emg_notch_bank(unsigned b, unsigned count, const notch_filter_config *filters)

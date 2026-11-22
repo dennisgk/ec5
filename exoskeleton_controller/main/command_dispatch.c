@@ -5,6 +5,7 @@
 #include "controller.h"
 #include "emg.h"
 #include "esp_log.h"
+#include "mobile_control.h"
 #include "sdkconfig.h"
 #include "serial_frame.h"
 #include "serial_transport.h"
@@ -164,6 +165,27 @@ static bool handle(uint8_t type, bool *initialized)
         reply[1] = STATUS_LP_FAULT;
         return finish(reply, 2);
     }
+    if (mobile_profile_in_use()) {
+        switch (type) {
+        case CMD_ACTIVATE_EMGS:
+        case CMD_ACTIVATE_EMGS_INTEGRATION:
+        case CMD_ACTIVATE_EMGS_FOURIER:
+        case CMD_ADJUST_EMG:
+        case CMD_ADJUST_EMGS_INTEGRATION:
+        case CMD_ADJUST_EMGS_FOURIER:
+        case CMD_RESEND_EMG_PARAMETERS:
+        case CMD_ADJUST_NOTCH:
+        case CMD_ADJUST_NOTCH_ATTENUATION:
+        case CMD_CONFIGURE_EMG_CONTROL:
+        case CMD_SET_IGNORE_RANGES:
+        case CMD_SET_NOTCH_BANK:
+        case CMD_SET_MOTOR_CURVE:
+            reply[1] = STATUS_CONTROL_OWNER;
+            return finish(reply, 2);
+        default:
+            break;
+        }
+    }
     switch (type) {
     case CMD_ANGLE_CONFIG: {
         angle_config a = {read_float(payload),      read_float(payload + 4),
@@ -193,9 +215,12 @@ static bool handle(uint8_t type, bool *initialized)
         controller_status_t motor = controller_status();
         bool automatic = emg_control_board() >= 0;
         *out++ = control_bluetooth();
-        *out++ = a.enabled;
+        *out++ = a.enabled && !a.automatic;
         *out++ = a.calibrated;
-        *out++ = a.enabled ? 3 : automatic ? 2 : motor.selected_speed != 0 ? 1 : 0;
+        *out++ = a.enabled                   ? (a.automatic ? 2 : 3)
+                 : automatic                 ? 2
+                 : motor.selected_speed != 0 ? 1
+                                             : 0;
         write_float(&out, a.enabled || automatic ? 0 : motor.selected_speed);
         const float fields[] = {a.config.ratio,        a.config.direction, a.config.minimum,
                                 a.config.maximum,      a.config.gain,      a.config.speed,
