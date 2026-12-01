@@ -84,7 +84,7 @@ when Bluetooth control is enabled, including a saved startup setting.
 
 Profile reads contain a revision u32 followed by the profile. Slots are 1-based.
 Slot `0x80` reads the immutable revision currently running in Auto. A profile
-starts with version u8 (1 or 2) and name length u8 followed by 1–32 UTF-8 bytes.
+starts with version u8 (1–3) and name length u8 followed by 1–32 UTF-8 bytes.
 
 1. EMG board u8 (0 or 1), amplifier u8, PGA u8, high-pass u16 and low-pass u16 in tenths of Hz.
 2. Notch count u8, then frequency u16, width u16, center i16 for each notch, in tenths of Hz and dB.
@@ -92,6 +92,13 @@ starts with version u8 (1 or 2) and name length u8 followed by 1–32 UTF-8 byte
 4. Minimum and maximum peak f32, then their associated velocities i16 in tenths of rad/s.
 5. Integration window u16 ms, FFT hop u16 samples, window u8 (0 rectangular, 1 Hann), remove-mean u8, and maximum angle f32 degrees.
 6. Version 2 adds resend enabled u8 (0 or 1) and resend interval u16 ms (100–65535). Version 1 loads with resend off and an editor default of 1000 ms.
+
+Version 3 is Double EMG. After the name it stores two input records (items 1–4
+without the board byte), in EMG 0 then EMG 1 order. Items 5–6 are shared and
+follow both input records. A final u16 holds Absolute Velocity Minimum in
+tenths of rad/s (0–500). Each input's endpoints must both be strictly positive
+or both strictly negative, and the inputs must have opposite signs. The maximum
+profile length is 448 bytes. Versions 1–2 remain Single EMG.
 
 `/sdcard/profiles.dat` begins with `BFP1` and count u8, followed by each slot in
 order. Each slot contains revision u32, length u16, and profile bytes. A final
@@ -106,6 +113,8 @@ is waiting for fresh FFT. Stopped preview uses mode 0 with its slot
 and stream mask. Angle rejects streaming. Auto accepts only its running profile.
 Stopped mode can preview any saved profile with motor output inhibited.
 A zero mask disables streaming.
+The board byte is 0 or 1 for a single input and 2 for Double EMG. For Double
+EMG the cutoff fields describe EMG 0.
 
 Stream mask bits and batch kinds use this order: raw, filtered, integration,
 Fourier, detection, encoder. Notifications start with `[version u8, kind u8,
@@ -113,6 +122,12 @@ epoch u16, batch_id u16, offset u16, total u16]`, followed by bytes at the
 specified offset. Assemble one batch at a time, up to 533 bytes, and discard
 incomplete batches or other epochs. Firmware replaces stale graph samples and
 discards failed telemetry notifications.
+
+For Double EMG, the kind byte uses bit 3 to mark EMG 1 on kinds 0–4.
+Kind 6 carries the firmware's combined velocity after deadband, using the
+ordinary time-series value format and the detection subscription bit. Encoder
+and combined velocity each have one source. Single EMG retains the original
+kind byte.
 
 Fourier batches are a 17-byte exclusion mask followed by 129 f32 PSD bins
 at 1000 Hz / 256 samples. Other batches start with count u8 and base time u32 ms,
@@ -147,6 +162,10 @@ Control uses 0–120°. Auto uses 0° through the profile maximum. Fresh FFT res
 advance the Auto target using the velocity curve. Below threshold, Auto holds
 the target. Stale FFT data freezes advancement and holds the last measured
 position while encoder feedback remains healthy.
+For Double EMG each board supplies its own velocity from its own fresh FFT.
+The firmware adds the velocities and holds the target when the absolute sum
+is at or below Absolute Velocity Minimum. Both decisions must be fresh, and
+both must be newer than boundary recovery to advance the target afterward.
 Defaults: ratio 1, direction +1, limits 0–120°, gain 40/s, speed 720°/s,
 acceleration 7200°/s², deadband 0.5°. Configurable speed is up to 720°/s and
 acceleration up to 10000°/s². Existing SD configurations retain their saved

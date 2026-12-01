@@ -383,7 +383,7 @@ static void worker(void *unused)
         }
         if (streaming && current_generation == atomic_load(&generation) &&
             (int32_t)(now - backoff_until) >= 0) {
-            mobile_stream_encoder();
+            mobile_stream_poll();
             uint8_t packet[244];
             unsigned mtu = ble_att_mtu(atomic_load(&connection));
             size_t capacity = mtu >= 3 ? mtu - 3 : 0;

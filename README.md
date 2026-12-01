@@ -2,12 +2,12 @@
 
 This repository contains the complete EC5 project:
 
-| Directory | Purpose |
-|---|---|
-| `exoskeleton_controller` | ESP-IDF 5.5.2 ESP32-C6 firmware, LP acquisition, motor/DSP control, USB, BLE and SD autoconfig |
-| `exoskeleton_controller_rust` | Windows egui/wgpu USB configuration and signal application |
-| `exoskeleton_controller_mobile` | Windows/iPhone egui/wgpu BLE angle controller |
-| `work` | Original and strap-free Blender working models and GLB exporter |
+| Directory                       | Purpose                                                                                        |
+| ------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `exoskeleton_controller`        | ESP-IDF 5.5.2 ESP32-C6 firmware, LP acquisition, motor/DSP control, USB, BLE and SD autoconfig |
+| `exoskeleton_controller_rust`   | Windows egui/wgpu USB configuration and signal application                                     |
+| `exoskeleton_controller_mobile` | Windows/iPhone egui/wgpu BLE angle controller                                                  |
+| `work`                          | Original and strap-free Blender working models and GLB exporter                                |
 
 Generated builds, local SDK configuration, logs and signing credentials are
 excluded. Firmware build defaults, Rust lockfiles and application model assets

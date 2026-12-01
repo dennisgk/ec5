@@ -8,7 +8,7 @@
 // Owned by the BLE worker, with profile application serialized against USB.
 static mobile_profile running;
 static mobile_profile preview;
-static unsigned preview_slot, profile_board;
+static unsigned preview_slot, profile_board_mask;
 static struct {
     unsigned slot;
     uint32_t revision;
@@ -55,11 +55,19 @@ static uint8_t apply(const mobile_profile *profile, float *maximum)
     if (!mobile_profile_decode(profile->bytes, profile->size, &settings)) {
         return STATUS_INVALID;
     }
-    profile_board = settings.board;
+    profile_board_mask = settings.emg.board_mask;
     *maximum = settings.maximum_angle;
-    uint8_t status = emg_profile_apply(settings.board, settings.hardware, settings.processing,
-                                       settings.curve, settings.ranges, settings.range_count);
-    return status ? status : emg_resend_parameters(settings.board, settings.resend_ms);
+    uint8_t status = emg_profile_apply(&settings.emg);
+    for (unsigned b = 0; b < 2 && !status; ++b) {
+        if (profile_board_mask & (1u << b)) {
+            status = emg_resend_parameters(b, settings.resend_ms);
+        }
+    }
+    if (status) {
+        emg_resend_parameters(0, 0);
+        emg_resend_parameters(1, 0);
+    }
+    return status;
 }
 
 static uint8_t read_profile(const uint8_t *p, uint8_t *reply, size_t *size)
@@ -117,7 +125,8 @@ static uint8_t enable_auto(const uint8_t *p)
     running = *profile;
     status = angle_enable_profile(p[0], profile->revision, maximum, token);
     if (status) {
-        emg_resend_parameters(profile_board, 0);
+        emg_resend_parameters(0, 0);
+        emg_resend_parameters(1, 0);
     }
     return status;
 }
@@ -137,7 +146,7 @@ static uint8_t subscribe(const uint8_t *p, unsigned mtu, uint8_t *reply, size_t 
         if (p[0] != a.profile_slot || read_u32(p + 1) != a.profile_revision) {
             return STATUS_CANCELLED;
         }
-        mobile_stream_configure(mask, profile_board, mtu);
+        mobile_stream_configure(mask, profile_board_mask, mtu);
     } else {
         uint8_t status = mobile_profiles_open();
         if (status) {
@@ -158,7 +167,7 @@ static uint8_t subscribe(const uint8_t *p, unsigned mtu, uint8_t *reply, size_t 
             preview_slot = p[0];
             preview = *profile;
         }
-        mobile_stream_configure(mask, profile_board, mtu);
+        mobile_stream_configure(mask, profile_board_mask, mtu);
     }
     write_u16(&reply, mobile_stream_epoch());
     *size = 2;
@@ -263,8 +272,9 @@ void mobile_control_state(uint8_t bytes[20])
     write_u32(&out, shown ? shown->revision : 0);
     write_u16(&out, mobile_stream_epoch());
     *out++ = mask;
-    *out++ = active_slot ? profile_board : 0;
-    board_config hardware = active_slot ? emg_board(profile_board) : (board_config){0};
+    unsigned board = profile_board_mask == 2;
+    *out++ = active_slot ? (profile_board_mask == 3 ? 2 : board) : 0;
+    board_config hardware = active_slot ? emg_board(board) : (board_config){0};
     write_float(&out, hardware.actual_hp);
     write_float(&out, hardware.actual_lp);
 }

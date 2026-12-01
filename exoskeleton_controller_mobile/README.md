@@ -29,7 +29,10 @@ may briefly enable the motor at zero speed to obtain fresh encoder feedback.
 The firmware computes position control at 100 Hz; touch/mouse targets are
 coalesced at up to 20 Hz.
 
-In Config, save a named Single EMG profile to the ESP32's SD card. In Auto,
+In Config, save a named Single or Double EMG profile to the ESP32's SD card.
+Double EMG uses both inputs with opposite velocity signs and shares its
+Advanced Settings. **Absolute Velocity Minimum** blocks small net velocities
+after the two signed velocities are added. In Auto,
 choose a saved profile, calibrate, then enable. An out-of-range start returns
 to the nearest bound before accepting EMG movement. Use Stop before switching
 motor modes. Saving edits to a running profile takes effect the next time it
@@ -38,6 +41,8 @@ is enabled.
 In Signals, choose a profile to preview with the motor stopped, or use the
 locked running profile in Auto. Angle Control disables Signals. Select the
 plots and enable streaming. The ESP32 computes all signal and motor results.
+Double EMG plots both boards in different colors. Detection also shows their
+combined velocity after the deadband.
 Plot telemetry may be decimated or skipped when the BLE link is busy.
 
 Controls use 18-point text and at least 48-point interaction heights on Windows

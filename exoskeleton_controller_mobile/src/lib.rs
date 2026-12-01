@@ -38,6 +38,7 @@ struct App {
     draft: profile::Profile,
     draft_slot: u8,
     draft_revision: u32,
+    edit_board: u8,
     draft_device: Option<String>,
     auto_slot: u8,
     signal_slot: u8,
@@ -101,6 +102,7 @@ impl App {
             draft: Default::default(),
             draft_slot: 0,
             draft_revision: 0,
+            edit_board: 0,
             draft_device: None,
             auto_slot: 0,
             signal_slot: 0,
@@ -209,10 +211,15 @@ impl App {
                         self.draft_slot = summary.slot;
                         self.draft_revision = summary.revision;
                         self.draft = profile;
+                        self.edit_board = self.draft.board;
                     }
                 }
-                ble::Event::ProfileSaved(summary) => {
-                    self.draft.name.clone_from(&summary.name);
+                ble::Event::ProfileSaved(summary, mut profile) => {
+                    if self.draft_slot != summary.slot {
+                        self.edit_board = profile.board;
+                    }
+                    profile.name.clone_from(&summary.name);
+                    self.draft = profile;
                     self.draft_slot = summary.slot;
                     self.draft_revision = summary.revision;
                     if let Some(previous) =
@@ -237,7 +244,9 @@ impl App {
             }
         }
         for batch in self.ble.samples.try_iter() {
-            if self.runtime.mask & (1 << batch.kind) != 0 && self.runtime.epoch == batch.epoch {
+            if self.runtime.mask & batch.subscription_bit() != 0
+                && self.runtime.epoch == batch.epoch
+            {
                 self.graphs.push(batch);
             }
         }

@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 
 const FFT_BINS: usize = 129;
 const FFT_BYTES: usize = 17 + 4 * FFT_BINS;
+const COLORS: [egui::Color32; 2] = [egui::Color32::LIGHT_BLUE, egui::Color32::LIGHT_GREEN];
+const COMBINED: usize = 6;
 pub const LABELS: [&str; 6] = [
     "Plot Raw EMG",
     "Plot Filtered EMG",
@@ -28,8 +30,19 @@ pub enum Samples {
 
 pub struct Batch {
     pub kind: u8,
+    pub board: usize,
     pub epoch: u16,
     pub samples: Samples,
+}
+
+impl Batch {
+    pub fn subscription_bit(&self) -> u8 {
+        1 << if self.kind as usize == COMBINED {
+            4
+        } else {
+            self.kind
+        }
+    }
 }
 
 #[derive(Default)]
@@ -37,18 +50,18 @@ pub struct Assembly {
     bytes: Vec<u8>,
     generation: u16,
     id: u16,
-    kind: u8,
+    stream: u8,
     total: usize,
 }
 
 impl Assembly {
     pub fn push(&mut self, packet: &[u8]) -> Option<Batch> {
-        if packet.len() < 11 || packet[0] != 1 || packet[1] > 5 {
+        if packet.len() < 11 || packet[0] != 1 || !matches!(packet[1], 0..=6 | 8..=12) {
             self.bytes.clear();
             return None;
         }
         let word = |offset| u16::from_le_bytes([packet[offset], packet[offset + 1]]);
-        let (kind, generation, id) = (packet[1], word(2), word(4));
+        let (stream, generation, id) = (packet[1], word(2), word(4));
         let (offset, total) = (word(6) as usize, word(8) as usize);
         let data = &packet[10..];
         if total > FFT_BYTES || offset + data.len() > total {
@@ -59,14 +72,14 @@ impl Assembly {
             self.bytes.clear();
             self.generation = generation;
             self.id = id;
-            self.kind = kind;
+            self.stream = stream;
             self.total = total;
         }
-        if (generation, id, kind, total, offset)
+        if (generation, id, stream, total, offset)
             != (
                 self.generation,
                 self.id,
-                self.kind,
+                self.stream,
                 self.total,
                 self.bytes.len(),
             )
@@ -78,13 +91,14 @@ impl Assembly {
         if self.bytes.len() < total {
             return None;
         }
-        let batch = decode(kind, generation, &self.bytes);
+        let batch = decode(stream, generation, &self.bytes);
         self.bytes.clear();
         batch
     }
 }
 
-fn decode(kind: u8, epoch: u16, bytes: &[u8]) -> Option<Batch> {
+fn decode(stream: u8, epoch: u16, bytes: &[u8]) -> Option<Batch> {
+    let kind = stream & 7;
     let read = |data: &[u8]| f32::from_le_bytes(data.try_into().unwrap());
     let samples = if kind == 3 {
         if bytes.len() != FFT_BYTES {
@@ -127,6 +141,7 @@ fn decode(kind: u8, epoch: u16, bytes: &[u8]) -> Option<Batch> {
     };
     Some(Batch {
         kind,
+        board: usize::from(stream >> 3),
         epoch,
         samples,
     })
@@ -136,8 +151,8 @@ pub struct Graphs {
     pub autoscroll: bool,
     pub autofit: bool,
     pub window: f64,
-    time: [VecDeque<Point>; 6],
-    spectrum: Vec<Option<f32>>,
+    time: [[VecDeque<Point>; 2]; 7],
+    spectrum: [Vec<Option<f32>>; 2],
     start: Option<u32>,
     latest: f64,
     generation: u64,
@@ -150,7 +165,7 @@ impl Default for Graphs {
             autofit: true,
             window: 1.5,
             time: Default::default(),
-            spectrum: Vec::new(),
+            spectrum: Default::default(),
             start: None,
             latest: 0.,
             generation: 0,
@@ -160,8 +175,8 @@ impl Default for Graphs {
 
 impl Graphs {
     pub fn clear(&mut self) {
-        self.time.iter_mut().for_each(VecDeque::clear);
-        self.spectrum.clear();
+        self.time.iter_mut().flatten().for_each(VecDeque::clear);
+        self.spectrum.iter_mut().for_each(Vec::clear);
         self.start = None;
         self.latest = 0.;
         self.generation = self.generation.wrapping_add(1);
@@ -170,7 +185,7 @@ impl Graphs {
     pub fn push(&mut self, batch: Batch) {
         match batch.samples {
             Samples::Time(points) => {
-                let history = &mut self.time[batch.kind as usize];
+                let history = &mut self.time[batch.kind as usize][batch.board];
                 for p in points {
                     let origin = *self.start.get_or_insert(p.milliseconds);
                     let seconds = relative_time(p.milliseconds, origin);
@@ -187,13 +202,20 @@ impl Graphs {
                     }
                 }
             }
-            Samples::Spectrum(spectrum) => self.spectrum = spectrum,
+            Samples::Spectrum(spectrum) => self.spectrum[batch.board] = spectrum,
         }
     }
 
-    pub fn show(&self, ui: &mut egui::Ui, mask: u8) {
+    pub fn show(&self, ui: &mut egui::Ui, mask: u8, double: bool) {
         let window = self.window.clamp(0.1, 30.);
         let right = self.latest.max(window);
+        let boards = if double { 2 } else { 1 };
+        if double && mask & 31 != 0 {
+            ui.horizontal(|ui| {
+                ui.colored_label(COLORS[0], "EMG 0");
+                ui.colored_label(COLORS[1], "EMG 1");
+            });
+        }
         for (kind, unit) in [
             "mV",
             "mV after filters",
@@ -210,17 +232,6 @@ impl Graphs {
             }
             ui.heading(LABELS[kind].trim_start_matches("Plot "));
             if kind == 3 {
-                let mut segments = vec![Vec::new()];
-                for (bin, value) in self.spectrum.iter().enumerate() {
-                    if let Some(value) = value {
-                        segments
-                            .last_mut()
-                            .unwrap()
-                            .push([bin as f64 * 1000. / 256., f64::from(*value)]);
-                    } else if !segments.last().unwrap().is_empty() {
-                        segments.push(Vec::new());
-                    }
-                }
                 Plot::new(("mobile_spectrum", self.generation))
                     .height(195.)
                     .x_axis_label("Hz")
@@ -229,48 +240,60 @@ impl Graphs {
                     .include_x(500.)
                     .auto_bounds(egui::Vec2b::new(true, self.autofit))
                     .show(ui, |plot| {
-                        for (index, segment) in segments.into_iter().enumerate() {
-                            if !segment.is_empty() {
-                                if segment.len() == 1 {
-                                    plot.points(
-                                        egui_plot::Points::new(
-                                            format!("PSD {index}"),
-                                            PlotPoints::from(segment),
-                                        )
-                                        .color(egui::Color32::LIGHT_BLUE),
-                                    );
-                                } else {
-                                    plot.line(
-                                        Line::new(
-                                            format!("PSD {index}"),
-                                            PlotPoints::from(segment),
-                                        )
-                                        .color(egui::Color32::LIGHT_BLUE),
-                                    );
-                                }
-                            }
+                        for (board, spectrum) in self.spectrum[..boards].iter().enumerate() {
+                            draw_spectrum(plot, board, spectrum);
                         }
                     });
                 continue;
             }
-            let history = &self.time[kind];
-            if kind == 4
-                && let Some(p) = history.back()
-            {
-                ui.label(format!(
-                    "{} · peak {:.6} · mapped {:+.1} rad/s",
-                    if p.detected {
-                        "Detected"
-                    } else {
-                        "Below threshold"
-                    },
-                    p.value,
-                    p.velocity
-                ));
-            }
-            self.time_plot(ui, kind, unit, right, window, false);
+            let count = if kind == 5 { 1 } else { boards };
             if kind == 4 {
-                self.time_plot(ui, kind, "Mapped velocity (rad/s)", right, window, true);
+                for (board, history) in self.time[kind][..count].iter().enumerate() {
+                    if let Some(p) = history.back() {
+                        let input = if double {
+                            format!("EMG {board} · ")
+                        } else {
+                            String::new()
+                        };
+                        ui.colored_label(
+                            COLORS[board],
+                            format!(
+                                "{input}{} · peak {:.6} · mapped {:+.1} rad/s",
+                                if p.detected {
+                                    "Detected"
+                                } else {
+                                    "Below threshold"
+                                },
+                                p.value,
+                                p.velocity
+                            ),
+                        );
+                    }
+                }
+            }
+            self.time_plot(ui, kind, unit, [right, window], false, count);
+            if kind == 4 {
+                self.time_plot(
+                    ui,
+                    kind,
+                    "Mapped velocity (rad/s)",
+                    [right, window],
+                    true,
+                    count,
+                );
+                if double {
+                    if let Some(p) = self.time[COMBINED][0].back() {
+                        ui.label(format!("Combined velocity {:+.2} rad/s", p.value));
+                    }
+                    self.time_plot(
+                        ui,
+                        COMBINED,
+                        "Combined velocity (rad/s)",
+                        [right, window],
+                        false,
+                        1,
+                    );
+                }
             }
         }
     }
@@ -280,16 +303,16 @@ impl Graphs {
         ui: &mut egui::Ui,
         kind: usize,
         unit: &str,
-        right: f64,
-        window: f64,
+        [right, window]: [f64; 2],
         velocity: bool,
+        boards: usize,
     ) {
         let origin = self.start.unwrap_or(0);
-        let history = &self.time[kind];
+        let histories = &self.time[kind][..boards];
         let plot_id = ("mobile_time", self.generation, kind, velocity);
         let window_id = ui.id().with(plot_id).with("window");
         let previous_window = ui.data(|data| data.get_temp::<f64>(window_id));
-        if !history.is_empty() {
+        if histories.iter().any(|history| !history.is_empty()) {
             ui.data_mut(|data| data.insert_temp(window_id, window));
         }
         Plot::new(plot_id)
@@ -313,39 +336,96 @@ impl Graphs {
                 }
                 let mut min = f64::INFINITY;
                 let mut max = f64::NEG_INFINITY;
-                let mut segments = vec![Vec::new()];
-                let mut previous = None;
-                for p in history {
-                    let t = relative_time(p.milliseconds, origin);
-                    let y = f64::from(if velocity { p.velocity } else { p.value });
-                    if (x[0]..=x[1]).contains(&t) {
-                        min = min.min(y);
-                        max = max.max(y);
+                for (board, history) in histories.iter().enumerate() {
+                    let mut segments = vec![Vec::new()];
+                    let mut previous = None;
+                    for p in history {
+                        let t = relative_time(p.milliseconds, origin);
+                        let y = f64::from(if velocity { p.velocity } else { p.value });
+                        if (x[0]..=x[1]).contains(&t) {
+                            min = min.min(y);
+                            max = max.max(y);
+                        }
+                        let gap = if kind == 4 { 0.6 } else { 0.12 };
+                        if t < x[0] - gap || t > x[1] + gap {
+                            continue;
+                        }
+                        if previous.is_some_and(|old| t - old > gap) {
+                            segments.push(Vec::new());
+                        }
+                        segments.last_mut().unwrap().push([t, y]);
+                        previous = Some(t);
                     }
-                    let gap = if kind == 4 { 0.6 } else { 0.12 };
-                    if t < x[0] - gap || t > x[1] + gap {
-                        continue;
+                    let color = if kind == COMBINED || (boards == 1 && velocity) {
+                        egui::Color32::GOLD
+                    } else {
+                        COLORS[board]
+                    };
+                    for (index, data) in segments.into_iter().enumerate() {
+                        if !data.is_empty() {
+                            let label = if boards == 2 {
+                                format!("EMG {board}")
+                            } else {
+                                unit.to_owned()
+                            };
+                            draw_segment(plot, &label, (kind, velocity, board, index), data, color);
+                        }
                     }
-                    if previous.is_some_and(|old| t - old > gap) {
-                        segments.push(Vec::new());
-                    }
-                    segments.last_mut().unwrap().push([t, y]);
-                    previous = Some(t);
                 }
                 if (self.autofit || previous_window.is_none()) && min.is_finite() {
                     let pad = ((max - min) * 0.05).max(0.000001);
                     plot.set_plot_bounds_y((min - pad)..=(max + pad));
                 }
-                for (index, data) in segments.into_iter().enumerate() {
-                    let points = PlotPoints::from(data);
-                    let color = if velocity {
-                        egui::Color32::GOLD
-                    } else {
-                        egui::Color32::LIGHT_BLUE
-                    };
-                    plot.line(Line::new(format!("{unit} {index}"), points).color(color));
-                }
             });
+    }
+}
+
+fn draw_spectrum(plot: &mut egui_plot::PlotUi<'_>, board: usize, spectrum: &[Option<f32>]) {
+    let mut segment = Vec::new();
+    for (bin, value) in spectrum.iter().enumerate() {
+        if let Some(value) = value {
+            segment.push([bin as f64 * 1000. / 256., f64::from(*value)]);
+        } else if !segment.is_empty() {
+            draw_segment(
+                plot,
+                &format!("EMG {board}"),
+                (board, bin),
+                std::mem::take(&mut segment),
+                COLORS[board],
+            );
+        }
+    }
+    if !segment.is_empty() {
+        draw_segment(
+            plot,
+            &format!("EMG {board}"),
+            (board, FFT_BINS),
+            segment,
+            COLORS[board],
+        );
+    }
+}
+
+fn draw_segment(
+    plot: &mut egui_plot::PlotUi<'_>,
+    label: &str,
+    id: impl std::hash::Hash,
+    segment: Vec<[f64; 2]>,
+    color: egui::Color32,
+) {
+    let id = egui::Id::new(id);
+    if segment.len() == 1 {
+        plot.points(
+            egui_plot::Points::new(label, PlotPoints::from(segment))
+                .color(color)
+                .id(id),
+        );
+    } else {
+        plot.line(
+            Line::new(label, PlotPoints::from(segment))
+                .color(color)
+                .id(id),
+        );
     }
 }
 
@@ -378,5 +458,25 @@ mod tests {
             .unwrap();
         assert_eq!(batch.kind, 5);
         assert_eq!(batch.epoch, 3);
+    }
+
+    #[test]
+    fn double_batches_keep_separate_histories_and_route_combined_detection() {
+        let payload = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f];
+        let mut receiver = Assembly::default();
+        let mut graphs = Graphs::default();
+        for (id, stream) in [0, 8, 6].into_iter().enumerate() {
+            let header = [1, stream, 3, 0, id as u8, 0, 0, 0, 11, 0];
+            let batch = receiver
+                .push(&[header.as_slice(), &payload].concat())
+                .unwrap();
+            if stream == 6 {
+                assert_eq!(batch.subscription_bit(), 16);
+            }
+            graphs.push(batch);
+        }
+        assert_eq!(graphs.time[0][0].len(), 1);
+        assert_eq!(graphs.time[0][1].len(), 1);
+        assert_eq!(graphs.time[COMBINED][0].len(), 1);
     }
 }

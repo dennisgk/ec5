@@ -25,6 +25,11 @@ pub enum Work {
     Command(u8, Vec<u8>),
     ListProfiles,
     ReadProfile(u8, u32),
+    DuplicateProfile {
+        slot: u8,
+        revision: u32,
+        name: String,
+    },
     SaveProfile {
         slot: u8,
         revision: u32,
@@ -47,7 +52,7 @@ pub enum Event {
     Runtime(Runtime),
     Profiles(Vec<Summary>),
     ProfileLoaded(Summary, Profile),
-    ProfileSaved(Summary),
+    ProfileSaved(Summary, Profile),
     Error(String),
     Done,
 }
@@ -190,6 +195,7 @@ impl Link {
                 1 => "Invalid settings, profile name already in use, or malformed request",
                 3 => "EMG 0 did not pass configuration readback",
                 4 => "EMG 1 did not pass configuration readback",
+                5 => "Both EMG boards failed configuration readback",
                 6 => "Not ready: stop the active mode, and calibrate before enabling motion",
                 7 => "Motor/CAN fault",
                 10 => "EMG acquisition core is unavailable",
@@ -254,14 +260,23 @@ impl Link {
         revision: u32,
         events: &Sender<Event>,
     ) -> Result<(), String> {
+        let (summary, profile) = self.read_saved_profile(slot, revision, events).await?;
+        let _ = events.try_send(Event::ProfileLoaded(summary, profile));
+        Ok(())
+    }
+
+    async fn read_saved_profile(
+        &mut self,
+        slot: u8,
+        revision: u32,
+        events: &Sender<Event>,
+    ) -> Result<(Summary, Profile), String> {
         let bytes = self.profile_bytes(slot, true, events).await?;
         let summary = profile_summary(slot, &bytes)?;
         if summary.revision != revision {
             return Err("Profile changed. Refresh the profile list".into());
         }
-        let profile = Profile::decode(&bytes[4..])?;
-        let _ = events.try_send(Event::ProfileLoaded(summary, profile));
-        Ok(())
+        Ok((summary, Profile::decode(&bytes[4..])?))
     }
 
     async fn save_profile(
@@ -287,17 +302,18 @@ impl Link {
         {
             return Err("Invalid profile commit result".into());
         }
-        let _ = events.try_send(Event::ProfileSaved(Summary {
+        let saved = Summary {
             slot: result[0],
             revision: u32::from_le_bytes(result[1..].try_into().unwrap()),
             name: profile.name.trim().to_owned(),
-        }));
+        };
+        let _ = events.try_send(Event::ProfileSaved(saved, profile));
         Ok(())
     }
 }
 
 fn profile_summary(slot: u8, bytes: &[u8]) -> Result<Summary, String> {
-    if bytes.len() < 6 || ![profile::LEGACY_VERSION, profile::VERSION].contains(&bytes[4]) {
+    if bytes.len() < 6 || !profile::supports_version(bytes[4]) {
         return Err("Invalid profile header".into());
     }
     let revision = u32::from_le_bytes(bytes[..4].try_into().unwrap());
@@ -564,6 +580,22 @@ async fn worker(
             },
             Work::ReadProfile(slot, revision) => match &mut link {
                 Some(active) => active.load_profile(slot, revision, &events).await,
+                None => Err("Not connected".into()),
+            },
+            Work::DuplicateProfile {
+                slot,
+                revision,
+                name,
+            } => match &mut link {
+                Some(active) => {
+                    async {
+                        let (_, mut profile) =
+                            active.read_saved_profile(slot, revision, &events).await?;
+                        profile.name = name;
+                        active.save_profile(0, 0, profile, &events).await
+                    }
+                    .await
+                }
                 None => Err("Not connected".into()),
             },
             Work::SaveProfile {

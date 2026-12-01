@@ -58,32 +58,27 @@ static bool valid_name(const uint8_t *name, size_t length)
     return true;
 }
 
-bool mobile_profile_decode(const uint8_t *data, size_t size, mobile_profile_settings *s)
+static bool decode_board(const uint8_t **cursor, const uint8_t *end, emg_profile_board *board)
 {
-    if (size < 2 || size > MOBILE_PROFILE_BYTES || (data[0] != 1 && data[0] != 2) ||
-        data[1] > size - 2 || !valid_name(data + 2, data[1])) {
+    const uint8_t *p = *cursor;
+    if (end - p < 7) {
         return false;
     }
-    const uint8_t *p = data + 2 + data[1], *end = data + size;
-    *s = (mobile_profile_settings){0};
-    if (end - p < 8) {
+    board->hardware = (board_config){.ina_gain = p[0],
+                                     .adc_gain = p[1],
+                                     .high_pass = read_u16(p + 2),
+                                     .low_pass = read_u16(p + 4)};
+    unsigned notches = p[6];
+    p += 7;
+    if (emg_gain_code(board->hardware.ina_gain) < 0 ||
+        emg_gain_code(board->hardware.adc_gain) < 0 || board->hardware.high_pass < 33 ||
+        board->hardware.high_pass > 709 || board->hardware.low_pass < 1520 ||
+        board->hardware.low_pass > 4500 || notches > MAX_NOTCH_FILTERS ||
+        (size_t)(end - p) < 6 * notches + 1) {
         return false;
     }
-    s->board = p[0];
-    s->hardware = (board_config){.ina_gain = p[1],
-                                 .adc_gain = p[2],
-                                 .high_pass = read_u16(p + 3),
-                                 .low_pass = read_u16(p + 5)};
-    unsigned notches = p[7];
-    p += 8;
-    if (s->board > 1 || emg_gain_code(s->hardware.ina_gain) < 0 ||
-        emg_gain_code(s->hardware.adc_gain) < 0 || s->hardware.high_pass < 33 ||
-        s->hardware.high_pass > 709 || s->hardware.low_pass < 1520 || s->hardware.low_pass > 4500 ||
-        notches > MAX_NOTCH_FILTERS || (size_t)(end - p) < 6 * notches + 1) {
-        return false;
-    }
-    s->processing.notch_enabled = notches != 0;
-    s->processing.notch_count = (uint8_t)notches;
+    board->processing.notch_enabled = notches != 0;
+    board->processing.notch_count = (uint8_t)notches;
     for (unsigned n = 0; n < notches; ++n, p += 6) {
         uint16_t hz = read_u16(p), width = read_u16(p + 2);
         int16_t db = (int16_t)read_u16(p + 4);
@@ -91,43 +86,91 @@ bool mobile_profile_decode(const uint8_t *data, size_t size, mobile_profile_sett
             width >= 2 * (5000 - hz) || db < -600 || db > -1) {
             return false;
         }
-        s->processing.notches[n] = (notch_filter_config){true, hz, width, db};
+        board->processing.notches[n] = (notch_filter_config){true, hz, width, db};
     }
-    s->range_count = *p++;
-    unsigned tail_size = data[0] == 2 ? 25 : 22;
-    if (s->range_count > MAX_IGNORE_RANGES || (size_t)(end - p) != 8 * s->range_count + tail_size) {
+    board->range_count = *p++;
+    if (board->range_count > MAX_IGNORE_RANGES || (size_t)(end - p) < 8 * board->range_count + 12) {
         return false;
     }
-    for (unsigned n = 0; n < s->range_count; ++n, p += 8) {
+    for (unsigned n = 0; n < board->range_count; ++n, p += 8) {
         float low = read_float(p), high = read_float(p + 4);
         if (!isfinite(low) || !isfinite(high) || low < 0 || low >= high || high > 500) {
             return false;
         }
-        s->ranges[n] = (ignore_range){true, low, high};
+        board->ranges[n] = (ignore_range){true, low, high};
     }
-    s->curve.threshold = read_float(p);
-    s->curve.maximum = read_float(p + 4);
-    s->curve.velocity = (int16_t)read_u16(p + 8);
-    s->curve.maximum_velocity = (int16_t)read_u16(p + 10);
-    s->processing.integration_ms = read_u16(p + 12);
-    s->processing.hop = read_u16(p + 14);
-    s->processing.window = p[16];
-    s->processing.remove_mean = p[17];
-    s->maximum_angle = read_float(p + 18);
-    if (data[0] == 2) {
-        uint16_t interval = read_u16(p + 23);
-        if (p[22] > 1 || interval < 100) {
+    emg_detection_config *curve = &board->curve;
+    curve->threshold = read_float(p);
+    curve->maximum = read_float(p + 4);
+    curve->velocity = (int16_t)read_u16(p + 8);
+    curve->maximum_velocity = (int16_t)read_u16(p + 10);
+    *cursor = p + 12;
+    int min = curve->velocity, max = curve->maximum_velocity;
+    return isfinite(curve->threshold) && isfinite(curve->maximum) && curve->threshold > 0 &&
+           curve->maximum > curve->threshold && abs(min) <= 500 && abs(max) <= 500 &&
+           min * max >= 0;
+}
+
+bool mobile_profile_decode(const uint8_t *data, size_t size, mobile_profile_settings *s)
+{
+    if (size < 2 || size > MOBILE_PROFILE_BYTES || data[0] < 1 || data[0] > 3 ||
+        data[1] > size - 2 || !valid_name(data + 2, data[1])) {
+        return false;
+    }
+    unsigned version = data[0];
+    const uint8_t *p = data + 2 + data[1], *end = data + size;
+    *s = (mobile_profile_settings){0};
+    if (version < 3) {
+        if (p == end || *p > 1) {
             return false;
         }
-        s->resend_ms = p[22] ? interval : 0;
+        unsigned board = *p++;
+        s->emg.board_mask = 1u << board;
+        if (!decode_board(&p, end, &s->emg.boards[board])) {
+            return false;
+        }
+    } else {
+        s->emg.board_mask = 3;
+        if (!decode_board(&p, end, &s->emg.boards[0]) ||
+            !decode_board(&p, end, &s->emg.boards[1])) {
+            return false;
+        }
+        emg_detection_config a = s->emg.boards[0].curve, b = s->emg.boards[1].curve;
+        if (!a.maximum_velocity || !b.maximum_velocity || a.velocity * b.velocity >= 0) {
+            return false;
+        }
     }
-    int min = s->curve.velocity, max = s->curve.maximum_velocity;
-    unsigned hop = s->processing.hop, integration = s->processing.integration_ms;
-    return isfinite(s->curve.threshold) && isfinite(s->curve.maximum) && s->curve.threshold > 0 &&
-           s->curve.maximum > s->curve.threshold && abs(min) <= 500 && abs(max) <= 500 &&
-           min * max >= 0 && integration >= 10 && integration <= 1000 &&
-           (hop == 64 || hop == 128 || hop == 256) && p[16] <= 1 && p[17] <= 1 &&
-           isfinite(s->maximum_angle) && s->maximum_angle > 0 && s->maximum_angle <= 180;
+    unsigned tail = version == 1 ? 10 : version == 2 ? 13 : 15;
+    if ((size_t)(end - p) != tail) {
+        return false;
+    }
+    uint16_t integration = read_u16(p), hop = read_u16(p + 2);
+    if (integration < 10 || integration > 1000 || (hop != 64 && hop != 128 && hop != 256) ||
+        p[4] > 1 || p[5] > 1) {
+        return false;
+    }
+    for (unsigned b = 0; b < 2; ++b) {
+        processing_config *processing = &s->emg.boards[b].processing;
+        processing->integration_ms = integration;
+        processing->hop = hop;
+        processing->window = p[4];
+        processing->remove_mean = p[5];
+    }
+    s->maximum_angle = read_float(p + 6);
+    if (version >= 2) {
+        uint16_t interval = read_u16(p + 11);
+        if (p[10] > 1 || interval < 100) {
+            return false;
+        }
+        s->resend_ms = p[10] ? interval : 0;
+    }
+    if (version == 3) {
+        s->emg.absolute_velocity_minimum = read_u16(p + 13);
+        if (s->emg.absolute_velocity_minimum > 500) {
+            return false;
+        }
+    }
+    return isfinite(s->maximum_angle) && s->maximum_angle > 0 && s->maximum_angle <= 180;
 }
 
 static int read_catalog(const char *path)

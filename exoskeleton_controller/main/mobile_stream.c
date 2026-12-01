@@ -11,6 +11,9 @@
 #define POINTS 16
 #define BATCH_BYTES (17 + 4 * FFT_BINS)
 #define HEADER_BYTES 10
+#define ENCODER_STREAM 10
+#define COMBINED_STREAM 11
+#define STREAMS 12
 
 typedef struct {
     uint32_t time_ms;
@@ -26,14 +29,16 @@ typedef struct {
 
 // All accesses are short and bounded. Only the BLE task fragments and sends.
 static portMUX_TYPE guard = portMUX_INITIALIZER_UNLOCKED;
-static time_series series[6];
-static float spectrum[FFT_BINS];
-static uint8_t excluded[17];
-static bool spectrum_ready;
-static uint64_t spectrum_us;
+static time_series series[STREAMS];
+static struct {
+    float power[FFT_BINS];
+    uint8_t excluded[17];
+    bool ready;
+    uint64_t time_us;
+} spectra[2];
 static uint32_t point_interval = 4000, spectrum_interval;
-static float raw_scale;
-static uint8_t mask, board;
+static float raw_scale[2];
+static uint8_t mask, board_mask;
 static atomic_uint subscribed;
 static uint16_t epoch;
 static struct {
@@ -42,7 +47,7 @@ static struct {
     uint8_t kind;
 } pending;
 
-void mobile_stream_configure(uint8_t next_mask, unsigned selected, unsigned mtu)
+void mobile_stream_configure(uint8_t next_mask, unsigned selected_mask, unsigned mtu)
 {
     device_configuration config;
     if (next_mask) {
@@ -53,16 +58,21 @@ void mobile_stream_configure(uint8_t next_mask, unsigned selected, unsigned mtu)
         ++epoch;
     }
     mask = next_mask;
-    board = selected;
+    board_mask = selected_mask;
+    memset(spectra, 0, sizeof(spectra));
     if (mask) {
-        raw_scale = emg_mv_per_code(config.boards[selected].adc_gain);
-        memcpy(excluded, config.mask, sizeof(excluded));
+        for (unsigned b = 0; b < 2; ++b) {
+            raw_scale[b] = emg_mv_per_code(config.boards[b].adc_gain);
+            memcpy(spectra[b].excluded, config.curves[b].excluded, sizeof(spectra[b].excluded));
+        }
     }
     point_interval = mtu >= 100 ? 4000 : mtu >= 50 ? 10000 : 40000;
     spectrum_interval = mtu >= 100 ? 0 : mtu >= 50 ? 250000 : 1000000;
     memset(series, 0, sizeof(series));
-    spectrum_ready = false;
-    spectrum_us = 0;
+    if (board_mask == 3) {
+        point_interval *= 2;
+        spectrum_interval = mtu >= 100 ? 200000 : 2 * spectrum_interval;
+    }
     atomic_store(&subscribed, mask);
     portEXIT_CRITICAL(&guard);
 }
@@ -80,10 +90,10 @@ uint8_t mobile_stream_mask(void)
     return atomic_load(&subscribed);
 }
 
-static void push_point(unsigned kind, uint64_t time, uint32_t interval, float value, float other,
+static void push_point(unsigned stream, uint64_t time, uint32_t interval, float value, float other,
                        uint8_t flags)
 {
-    time_series *s = &series[kind];
+    time_series *s = &series[stream];
     if (s->last_us && time >= s->last_us && time - s->last_us < interval) {
         return;
     }
@@ -98,60 +108,68 @@ static void push_point(unsigned kind, uint64_t time, uint32_t interval, float va
 void mobile_stream_record(unsigned stream, const void *record, uint32_t revision)
 {
     unsigned kind = stream / 2;
+    unsigned board = stream % 2;
     if (!(atomic_load(&subscribed) & (1u << kind))) {
         return;
     }
     portENTER_CRITICAL(&guard);
-    if (board != stream % 2 || !(mask & (1u << kind)) || revision != telemetry_epoch()) {
+    if (!(board_mask & (1u << board)) || !(mask & (1u << kind)) || revision != telemetry_epoch()) {
         portEXIT_CRITICAL(&guard);
         return;
     }
     switch (kind) {
     case 0: {
         const emg_sample *r = record;
-        push_point(kind, r->time_us, point_interval, r->raw * raw_scale, 0, 0);
+        push_point(stream, r->time_us, point_interval, r->raw * raw_scale[board], 0, 0);
         break;
     }
     case 1: {
         const filtered_sample *r = record;
-        push_point(kind, r->time_us, point_interval, r->millivolts, 0, 0);
+        push_point(stream, r->time_us, point_interval, r->millivolts, 0, 0);
         break;
     }
     case 2: {
         const integration_record *r = record;
-        push_point(kind, r->time_us, point_interval, r->integral, 0, 0);
+        push_point(stream, r->time_us, point_interval, r->integral, 0, 0);
         break;
     }
     case 3: {
         const spectrum_record *r = record;
-        if (!spectrum_us || r->time_us < spectrum_us ||
-            r->time_us - spectrum_us >= spectrum_interval) {
-            spectrum_us = r->time_us;
-            memcpy(spectrum, r->power, sizeof(spectrum));
-            spectrum_ready = true;
+        uint64_t last = spectra[board].time_us;
+        if (!last || r->time_us < last || r->time_us - last >= spectrum_interval) {
+            spectra[board].time_us = r->time_us;
+            memcpy(spectra[board].power, r->power, sizeof(spectra[board].power));
+            spectra[board].ready = true;
         }
         break;
     }
     case 4: {
         const emg_detection_record *r = record;
-        push_point(kind, r->time_us, 0, r->peak, r->velocity, r->flags & 1);
+        push_point(stream, r->time_us, 0, r->peak, r->velocity, r->flags & 1);
         break;
     }
     }
     portEXIT_CRITICAL(&guard);
 }
 
-void mobile_stream_encoder(void)
+void mobile_stream_poll(void)
 {
-    if (!(mobile_stream_mask() & 32)) {
+    unsigned wanted = mobile_stream_mask();
+    uint64_t now = (uint64_t)esp_timer_get_time();
+    if ((wanted & 16) && board_mask == 3 && now - series[COMBINED_STREAM].last_us >= 50000) {
+        emg_profile_decision combined = emg_profile_latest();
+        portENTER_CRITICAL(&guard);
+        push_point(COMBINED_STREAM, now, 50000, combined.valid ? combined.velocity : 0, 0, 0);
+        portEXIT_CRITICAL(&guard);
+    }
+    if (!(wanted & 32)) {
         return;
     }
     motor_feedback f = controller_feedback();
-    uint64_t now = (uint64_t)esp_timer_get_time();
     if (f.valid && f.time_us <= now && now - f.time_us < 100000) {
         portENTER_CRITICAL(&guard);
-        if (f.time_us != series[5].last_us) {
-            push_point(5, f.time_us, 20000, f.position_rad, 0, 0);
+        if (f.time_us != series[ENCODER_STREAM].last_us) {
+            push_point(ENCODER_STREAM, f.time_us, 20000, f.position_rad, 0, 0);
         }
         portEXIT_CRITICAL(&guard);
     }
@@ -159,23 +177,25 @@ void mobile_stream_encoder(void)
 
 static bool prepare_batch(void)
 {
-    static unsigned next_kind;
+    static unsigned next_stream;
     bool ready = false;
     portENTER_CRITICAL(&guard);
-    for (unsigned n = 0; n < 6 && !ready; ++n) {
-        unsigned kind = (next_kind + n) % 6;
-        time_series *s = &series[kind];
-        if (!(mask & (1u << kind)) || (kind == 3 ? !spectrum_ready : !s->count)) {
+    for (unsigned n = 0; n < STREAMS && !ready; ++n) {
+        unsigned stream = (next_stream + n) % STREAMS;
+        unsigned board = stream % 2;
+        unsigned kind = stream < ENCODER_STREAM ? stream / 2 : stream - ENCODER_STREAM + 5;
+        time_series *s = &series[stream];
+        if (kind == 3 ? !spectra[board].ready : !s->count) {
             continue;
         }
         uint8_t *out = pending.bytes;
         if (kind == 3) {
-            memcpy(out, excluded, sizeof(excluded));
-            out += sizeof(excluded);
+            memcpy(out, spectra[board].excluded, sizeof(spectra[board].excluded));
+            out += sizeof(spectra[board].excluded);
             for (unsigned i = 0; i < FFT_BINS; ++i) {
-                write_float(&out, spectrum[i]);
+                write_float(&out, spectra[board].power[i]);
             }
-            spectrum_ready = false;
+            spectra[board].ready = false;
         } else {
             // A short backlog is useful for a continuous graph. Preserve only
             // the bounded ring and never accumulate samples from an old session.
@@ -193,12 +213,12 @@ static bool prepare_batch(void)
             }
             s->read = s->count = 0;
         }
-        pending.kind = kind;
+        pending.kind = kind | ((kind < 5 && board_mask == 3) ? board << 3 : 0);
         pending.epoch = epoch;
         pending.offset = 0;
         pending.size = out - pending.bytes;
         ++pending.id;
-        next_kind = (kind + 1) % 6;
+        next_stream = (stream + 1) % STREAMS;
         ready = true;
     }
     portEXIT_CRITICAL(&guard);

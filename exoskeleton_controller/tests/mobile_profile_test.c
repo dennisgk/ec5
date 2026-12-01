@@ -9,14 +9,14 @@ bool sd_mount_card(void)
     return true;
 }
 
-static size_t fixture(const char *path, uint8_t data[256])
+static size_t fixture(const char *path, uint8_t data[MOBILE_PROFILE_BYTES])
 {
     FILE *file = fopen(path, "r");
     assert(file);
     unsigned byte;
     size_t size = 0;
     while (fscanf(file, "%x", &byte) == 1) {
-        assert(byte <= 255 && size < 256);
+        assert(byte <= 255 && size < MOBILE_PROFILE_BYTES);
         data[size++] = (uint8_t)byte;
     }
     fclose(file);
@@ -32,22 +32,43 @@ static void save(unsigned slot, uint32_t expected, uint8_t *data, size_t size)
     assert(saved_slot == 1 && saved_revision == expected + 1);
 }
 
+static void test_combined_velocity(void)
+{
+    emg_profile_decision a = {true, 2, 120}, b = {true, -2.1f, 110};
+    emg_profile_decision c = emg_profile_combine(a, b, 5);
+    assert(c.valid && c.velocity == 0 && c.published_us == 110);
+    b.velocity = -2;
+    assert(emg_profile_combine(a, b, 5).velocity == 0);
+    a.velocity = 2.4f;
+    b.velocity = -1.9f;
+    assert(emg_profile_combine(a, b, 5).velocity == 0);
+    assert(emg_profile_combine(b, a, 5).velocity == 0);
+    b.velocity = -1;
+    assert(fabsf(emg_profile_combine(a, b, 5).velocity - 1.4f) < 0.0001f);
+    b.velocity = -4;
+    assert(fabsf(emg_profile_combine(a, b, 5).velocity + 1.6f) < 0.0001f);
+    b.valid = false;
+    assert(!emg_profile_combine(a, b, 5).valid);
+    assert(!emg_profile_combine(b, a, 5).valid);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
-    uint8_t data[256];
+    test_combined_velocity();
+    uint8_t data[MOBILE_PROFILE_BYTES];
     size_t size = fixture("tests/mobile_profile_vector.txt", data);
     mobile_profile_settings settings;
     assert(mobile_profile_decode(data, size, &settings));
     assert(!mobile_profile_decode(data, size - 1, &settings));
     assert(mobile_profile_decode(data, size, &settings));
-    assert(settings.board == 1 && settings.hardware.ina_gain == 16);
-    assert(settings.processing.notch_count == 1 &&
-           settings.processing.notches[0].attenuation == -30);
-    assert(settings.curve.velocity == -10 && settings.curve.maximum_velocity == -30);
-    assert(settings.maximum_angle == 120 && settings.range_count == 1);
+    emg_profile_board *board = &settings.emg.boards[1];
+    assert(settings.emg.board_mask == 2 && board->hardware.ina_gain == 16);
+    assert(board->processing.notch_count == 1 && board->processing.notches[0].attenuation == -30);
+    assert(board->curve.velocity == -10 && board->curve.maximum_velocity == -30);
+    assert(settings.maximum_angle == 120 && board->range_count == 1);
     assert(settings.resend_ms == 0);
-    uint8_t resend_data[256];
+    uint8_t resend_data[MOBILE_PROFILE_BYTES];
     size_t resend_size = fixture("tests/mobile_profile_resend_vector.txt", resend_data);
     assert(mobile_profile_decode(resend_data, resend_size, &settings));
     assert(settings.resend_ms == 1000);
@@ -57,6 +78,16 @@ int main(int argc, char **argv)
     resend_data[resend_size - 2] = 99;
     resend_data[resend_size - 1] = 0;
     assert(!mobile_profile_decode(resend_data, resend_size, &settings));
+    uint8_t dual[MOBILE_PROFILE_BYTES];
+    size_t dual_size = fixture("tests/mobile_profile_double_vector.txt", dual);
+    assert(mobile_profile_decode(dual, dual_size, &settings));
+    assert(!mobile_profile_decode(dual, dual_size - 1, &settings));
+    assert(mobile_profile_decode(dual, dual_size, &settings));
+    assert(settings.emg.board_mask == 3 && settings.emg.absolute_velocity_minimum == 5);
+    assert(settings.emg.boards[0].hardware.adc_gain == 2 && board->hardware.adc_gain == 1);
+    assert(settings.emg.boards[0].ranges[0].low == 100 && board->ranges[0].low == 50);
+    assert(settings.emg.boards[0].processing.hop == 128 && board->processing.hop == 128);
+    assert(settings.emg.boards[0].curve.velocity == 20 && board->curve.velocity == -10);
     if (!strcmp(argv[1], "seed")) {
         remove(EC5_PROFILE_DIRECTORY "/profiles.dat");
         remove(EC5_PROFILE_DIRECTORY "/profiles.bak");
@@ -67,15 +98,14 @@ int main(int argc, char **argv)
         uint32_t revision;
         assert(mobile_profile_save(0, 0, data, size, &slot, &revision) == STATUS_INVALID);
         assert(mobile_profile_save(1, 0, data, size, &slot, &revision) == STATUS_CANCELLED);
-        resend_size = fixture("tests/mobile_profile_resend_vector.txt", resend_data);
-        resend_data[2] = 'B';
-        save(1, 1, resend_data, resend_size);
+        dual[2] = 'B';
+        save(1, 1, dual, dual_size);
     } else if (!strcmp(argv[1], "corrupt")) {
         assert(mobile_profiles_open() == STATUS_OK && mobile_profiles_count() == 1);
         const mobile_profile *profile = mobile_profile_get(1);
         assert(profile && profile->revision == 2 && profile->bytes[2] == 'B');
         assert(mobile_profile_decode(profile->bytes, profile->size, &settings));
-        assert(settings.resend_ms == 1000);
+        assert(settings.resend_ms == 1000 && settings.emg.board_mask == 3);
         FILE *file = fopen(EC5_PROFILE_DIRECTORY "/profiles.dat", "wb");
         assert(file);
         assert(fputc('X', file) == 'X');

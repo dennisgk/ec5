@@ -1,6 +1,7 @@
 #pragma once
 #include "emg_detection.h"
 #include "signal_processing.h"
+#include <float.h>
 #include <stddef.h>
 
 typedef struct {
@@ -73,8 +74,34 @@ typedef struct {
     uint64_t published_us;
 } emg_profile_decision;
 
-uint8_t emg_profile_apply(unsigned board, board_config hardware, processing_config processing,
-                          emg_detection_config curve, const ignore_range *ranges, unsigned count);
+typedef struct {
+    board_config hardware;
+    processing_config processing;
+    emg_detection_config curve;
+    ignore_range ranges[MAX_IGNORE_RANGES];
+    unsigned range_count;
+} emg_profile_board;
+
+typedef struct {
+    emg_profile_board boards[2];
+    unsigned board_mask;
+    uint16_t absolute_velocity_minimum; // tenths of rad/s
+} emg_profile_config;
+
+static inline emg_profile_decision emg_profile_combine(emg_profile_decision a,
+                                                       emg_profile_decision b, uint16_t minimum)
+{
+    if (!a.valid || !b.valid) {
+        return (emg_profile_decision){0};
+    }
+    float velocity = a.velocity + b.velocity;
+    float tolerance = FLT_EPSILON * fmaxf(1, fabsf(a.velocity) + fabsf(b.velocity));
+    uint64_t oldest = a.published_us < b.published_us ? a.published_us : b.published_us;
+    return (emg_profile_decision){
+        true, fabsf(velocity) <= minimum / 10.0f + tolerance ? 0 : velocity, oldest};
+}
+
+uint8_t emg_profile_apply(const emg_profile_config *profile);
 emg_profile_decision emg_profile_latest(void);
 typedef struct {
     board_config boards[2];

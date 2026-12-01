@@ -1,0 +1,139 @@
+{
+  "motor": {
+    "bluetooth": true,
+    "manual_velocity": 0.0,
+    "angle": {
+      "ratio": 1.0,
+      "direction": 1.0,
+      "minimum": 0.0,
+      "maximum": 120.0,
+      "gain": 40.0,
+      "speed": 720.0,
+      "acceleration": 7200.0,
+      "deadband": 0.5
+    }
+  },
+  "project": "ec5",
+  "schema_version": 2,
+  "device": {
+    "enabled": [
+      false,
+      false,
+      false
+    ],
+    "owner": null,
+    "ignore": {
+      "enabled": false,
+      "segments": [
+        {
+          "enabled": true,
+          "low_hz": 50.0,
+          "high_hz": 70.0
+        }
+      ]
+    },
+    "boards": [
+      {
+        "hardware": {
+          "ina_gain": 1,
+          "adc_gain": 1,
+          "high_pass": 200,
+          "low_pass": 4500
+        },
+        "resend_ms": 0,
+        "integration_ms": 100,
+        "fourier": {
+          "hop": 128,
+          "window": 1,
+          "remove_mean": true
+        },
+        "notches": [],
+        "curve": {
+          "threshold": 0.001,
+          "velocity": 0,
+          "maximum": 0.01,
+          "maximum_velocity": 0
+        }
+      },
+      {
+        "hardware": {
+          "ina_gain": 1,
+          "adc_gain": 1,
+          "high_pass": 200,
+          "low_pass": 4500
+        },
+        "resend_ms": 0,
+        "integration_ms": 100,
+        "fourier": {
+          "hop": 128,
+          "window": 1,
+          "remove_mean": true
+        },
+        "notches": [],
+        "curve": {
+          "threshold": 0.001,
+          "velocity": 0,
+          "maximum": 0.01,
+          "maximum_velocity": 0
+        }
+      }
+    ]
+  },
+  "display": {
+    "serial_port": "COM5",
+    "plots": [
+      [
+        {
+          "enabled": false,
+          "milliseconds": 500
+        },
+        {
+          "enabled": false,
+          "milliseconds": 500
+        },
+        {
+          "enabled": false,
+          "milliseconds": 500
+        },
+        {
+          "enabled": false,
+          "milliseconds": 500
+        },
+        {
+          "enabled": false,
+          "milliseconds": 500
+        }
+      ],
+      [
+        {
+          "enabled": false,
+          "milliseconds": 500
+        },
+        {
+          "enabled": false,
+          "milliseconds": 500
+        },
+        {
+          "enabled": false,
+          "milliseconds": 500
+        },
+        {
+          "enabled": false,
+          "milliseconds": 500
+        },
+        {
+          "enabled": false,
+          "milliseconds": 500
+        }
+      ]
+    ],
+    "x_seconds": 10.0,
+    "autoscroll": true,
+    "autofit_y": true,
+    "envelope": [
+      true,
+      true
+    ],
+    "manual_velocity": 0.0
+  }
+}

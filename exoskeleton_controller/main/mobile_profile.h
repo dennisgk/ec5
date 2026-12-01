@@ -2,7 +2,7 @@
 #include "emg.h"
 
 #define MOBILE_PROFILE_COUNT 16
-#define MOBILE_PROFILE_BYTES 256
+#define MOBILE_PROFILE_BYTES 448
 
 typedef struct {
     uint16_t size;
@@ -11,12 +11,7 @@ typedef struct {
 } mobile_profile;
 
 typedef struct {
-    unsigned board;
-    board_config hardware;
-    processing_config processing;
-    emg_detection_config curve;
-    ignore_range ranges[MAX_IGNORE_RANGES];
-    unsigned range_count;
+    emg_profile_config emg;
     float maximum_angle;
     uint16_t resend_ms;
 } mobile_profile_settings;

@@ -38,7 +38,7 @@ impl Runtime {
             || bytes[2] > 16
             || bytes[3] > 3
             || bytes[10] > 63
-            || bytes[11] > 1
+            || bytes[11] > 2
         {
             return Err("Invalid mobile mode record".into());
         }

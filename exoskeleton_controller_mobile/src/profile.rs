@@ -1,8 +1,8 @@
 pub const MAX_PROFILES: u8 = 16;
-pub const MAX_BYTES: usize = 256;
+pub const MAX_BYTES: usize = 448;
 pub const GAINS: [u8; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
-pub const LEGACY_VERSION: u8 = 1;
-pub const VERSION: u8 = 2;
+const SINGLE_VERSION: u8 = 2;
+const DOUBLE_VERSION: u8 = 3;
 const DEFAULT_RESEND_MS: u16 = 1000;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,9 +30,7 @@ impl Default for Notch {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Profile {
-    pub name: String,
-    pub board: u8,
+pub struct Input {
     pub amplifier: u8,
     pub pga: u8,
     pub high_pass: u16,
@@ -43,20 +41,11 @@ pub struct Profile {
     pub maximum_peak: f32,
     pub minimum_velocity: i16,
     pub maximum_velocity: i16,
-    pub integration_ms: u16,
-    pub hop: u16,
-    pub window: u8,
-    pub remove_mean: bool,
-    pub maximum_angle: f32,
-    pub resend_enabled: bool,
-    pub resend_ms: u16,
 }
 
-impl Default for Profile {
+impl Default for Input {
     fn default() -> Self {
         Self {
-            name: String::new(),
-            board: 0,
             amplifier: 16,
             pga: 1,
             high_pass: 200,
@@ -67,28 +56,18 @@ impl Default for Profile {
             maximum_peak: 0.01,
             minimum_velocity: 0,
             maximum_velocity: 0,
-            integration_ms: 100,
-            hop: 128,
-            window: 1,
-            remove_mean: true,
-            maximum_angle: 120.,
-            resend_enabled: false,
-            resend_ms: DEFAULT_RESEND_MS,
         }
     }
 }
 
-impl Profile {
-    pub fn encode(&self) -> Result<Vec<u8>, String> {
-        let name = self.name.trim();
-        validate_name(name)?;
-        if self.board > 1
-            || !GAINS.contains(&self.amplifier)
+impl Input {
+    fn validate(&self) -> Result<(), String> {
+        if !GAINS.contains(&self.amplifier)
             || !GAINS.contains(&self.pga)
             || !(33..=709).contains(&self.high_pass)
             || !(1520..=4500).contains(&self.low_pass)
         {
-            return Err("Check the EMG board, gains, and hardware cutoffs".into());
+            return Err("Check gains and hardware cutoffs".into());
         }
         if self.notches.len() > 8
             || self.notches.iter().any(|n| {
@@ -106,9 +85,7 @@ impl Profile {
                 !(0.0..=500.0).contains(low) || !(0.0..=500.0).contains(high) || low >= high
             })
         {
-            return Err(
-                "Each ignored segment needs a lower and higher frequency in 0–500 Hz".into(),
-            );
+            return Err("Ignored segments need a lower and higher frequency in 0–500 Hz".into());
         }
         if !self.minimum_peak.is_finite()
             || !self.maximum_peak.is_finite()
@@ -123,21 +100,11 @@ impl Profile {
                     .into(),
             );
         }
-        if !(10..=1000).contains(&self.integration_ms)
-            || ![64, 128, 256].contains(&self.hop)
-            || self.window > 1
-            || !self.maximum_angle.is_finite()
-            || self.maximum_angle <= 0.
-            || self.maximum_angle > 180.
-        {
-            return Err("Check the FFT, integration, and maximum angle settings".into());
-        }
-        if self.resend_ms < 100 {
-            return Err("Hardware resend interval must be at least 100 ms".into());
-        }
-        let mut out = vec![VERSION, name.len() as u8];
-        out.extend(name.as_bytes());
-        out.extend([self.board, self.amplifier, self.pga]);
+        Ok(())
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend([self.amplifier, self.pga]);
         out.extend(self.high_pass.to_le_bytes());
         out.extend(self.low_pass.to_le_bytes());
         out.push(self.notches.len() as u8);
@@ -156,35 +123,18 @@ impl Profile {
         ]));
         out.extend(self.minimum_velocity.to_le_bytes());
         out.extend(self.maximum_velocity.to_le_bytes());
-        out.extend(self.integration_ms.to_le_bytes());
-        out.extend(self.hop.to_le_bytes());
-        out.extend([self.window, u8::from(self.remove_mean)]);
-        out.extend(self.maximum_angle.to_le_bytes());
-        out.push(u8::from(self.resend_enabled));
-        out.extend(self.resend_ms.to_le_bytes());
-        Ok(out)
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let mut data = Decoder(bytes);
-        let version = data.byte()?;
-        if ![LEGACY_VERSION, VERSION].contains(&version) || bytes.len() > MAX_BYTES {
-            return Err("Unsupported profile format".into());
-        }
-        let name_len = data.byte()? as usize;
-        let name = std::str::from_utf8(data.take(name_len)?)
-            .map_err(|_| "Invalid profile name")?
-            .to_owned();
-        let board = data.byte()?;
+    fn decode(data: &mut Decoder<'_>) -> Result<Self, String> {
         let amplifier = data.byte()?;
         let pga = data.byte()?;
         let high_pass = data.word()?;
         let low_pass = data.word()?;
-        let mut notches = Vec::new();
         let notch_count = data.byte()?;
         if notch_count > 8 {
             return Err("Invalid notch count".into());
         }
+        let mut notches = Vec::new();
         for _ in 0..notch_count {
             notches.push(Notch {
                 frequency: data.word()?,
@@ -192,52 +142,181 @@ impl Profile {
                 center: data.word()? as i16,
             });
         }
-        let mut ignored = Vec::new();
         let range_count = data.byte()?;
         if range_count > 16 {
             return Err("Invalid ignored segment count".into());
         }
+        let mut ignored = Vec::new();
         for _ in 0..range_count {
             ignored.push([data.float()?, data.float()?]);
         }
-        let minimum_peak = data.float()?;
-        let maximum_peak = data.float()?;
-        let minimum_velocity = data.word()? as i16;
-        let maximum_velocity = data.word()? as i16;
-        let integration_ms = data.word()?;
-        let hop = data.word()?;
-        let window = data.byte()?;
-        let remove_mean = data.byte()?;
-        let maximum_angle = data.float()?;
-        let (resend_enabled, resend_ms) = if version == VERSION {
-            (data.byte()?, data.word()?)
-        } else {
-            (0, DEFAULT_RESEND_MS)
-        };
-        if !data.0.is_empty() || remove_mean > 1 || resend_enabled > 1 || name.trim() != name {
-            return Err("Invalid profile fields".into());
-        }
-        let profile = Self {
-            name,
-            board,
+        Ok(Self {
             amplifier,
             pga,
             high_pass,
             low_pass,
             notches,
             ignored,
-            minimum_peak,
-            maximum_peak,
-            minimum_velocity,
-            maximum_velocity,
-            integration_ms,
-            hop,
-            window,
-            remove_mean: remove_mean != 0,
-            maximum_angle,
-            resend_enabled: resend_enabled != 0,
-            resend_ms,
+            minimum_peak: data.float()?,
+            maximum_peak: data.float()?,
+            minimum_velocity: data.word()? as i16,
+            maximum_velocity: data.word()? as i16,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Profile {
+    pub name: String,
+    pub double: bool,
+    pub board: u8,
+    pub inputs: [Input; 2],
+    pub absolute_velocity_minimum: i16,
+    pub integration_ms: u16,
+    pub hop: u16,
+    pub window: u8,
+    pub remove_mean: bool,
+    pub maximum_angle: f32,
+    pub resend_enabled: bool,
+    pub resend_ms: u16,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            double: false,
+            board: 0,
+            inputs: Default::default(),
+            absolute_velocity_minimum: 5,
+            integration_ms: 100,
+            hop: 128,
+            window: 1,
+            remove_mean: true,
+            maximum_angle: 120.,
+            resend_enabled: false,
+            resend_ms: DEFAULT_RESEND_MS,
+        }
+    }
+}
+
+pub fn supports_version(version: u8) -> bool {
+    (1..=DOUBLE_VERSION).contains(&version)
+}
+
+impl Profile {
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        let name = self.name.trim();
+        validate_name(name)?;
+        if self.board > 1 {
+            return Err("Invalid EMG board".into());
+        }
+        for (board, input) in self.inputs.iter().enumerate() {
+            if self.double || board == self.board as usize {
+                input
+                    .validate()
+                    .map_err(|error| format!("EMG {board}: {error}"))?;
+            }
+        }
+        if self.double {
+            let [a, b] = &self.inputs;
+            if a.maximum_velocity == 0
+                || b.maximum_velocity == 0
+                || i32::from(a.minimum_velocity) * i32::from(b.minimum_velocity) >= 0
+            {
+                return Err("Double EMG requires two positive velocities on one EMG and two negative velocities on the other".into());
+            }
+            if !(0..=500).contains(&self.absolute_velocity_minimum) {
+                return Err("Absolute Velocity Minimum must be between 0 and 50 rad/s".into());
+            }
+        }
+        if !(10..=1000).contains(&self.integration_ms)
+            || ![64, 128, 256].contains(&self.hop)
+            || self.window > 1
+            || !self.maximum_angle.is_finite()
+            || self.maximum_angle <= 0.
+            || self.maximum_angle > 180.
+        {
+            return Err("Check the FFT, integration, and maximum angle settings".into());
+        }
+        if self.resend_ms < 100 {
+            return Err("Hardware resend interval must be at least 100 ms".into());
+        }
+        let version = if self.double {
+            DOUBLE_VERSION
+        } else {
+            SINGLE_VERSION
         };
+        let mut out = vec![version, name.len() as u8];
+        out.extend(name.as_bytes());
+        if self.double {
+            self.inputs[0].encode(&mut out);
+            self.inputs[1].encode(&mut out);
+        } else {
+            out.push(self.board);
+            self.inputs[self.board as usize].encode(&mut out);
+        }
+        out.extend(self.integration_ms.to_le_bytes());
+        out.extend(self.hop.to_le_bytes());
+        out.extend([self.window, u8::from(self.remove_mean)]);
+        out.extend(self.maximum_angle.to_le_bytes());
+        out.push(u8::from(self.resend_enabled));
+        out.extend(self.resend_ms.to_le_bytes());
+        if self.double {
+            out.extend(self.absolute_velocity_minimum.to_le_bytes());
+        }
+        Ok(out)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let mut data = Decoder(bytes);
+        let version = data.byte()?;
+        if !supports_version(version) || bytes.len() > MAX_BYTES {
+            return Err("Unsupported profile format".into());
+        }
+        let name_len = data.byte()? as usize;
+        let name = std::str::from_utf8(data.take(name_len)?)
+            .map_err(|_| "Invalid profile name")?
+            .to_owned();
+        let mut profile = Self {
+            name,
+            double: version == DOUBLE_VERSION,
+            ..Self::default()
+        };
+        if profile.double {
+            profile.inputs = [Input::decode(&mut data)?, Input::decode(&mut data)?];
+        } else {
+            profile.board = data.byte()?;
+            let input = profile
+                .inputs
+                .get_mut(profile.board as usize)
+                .ok_or("Invalid EMG board")?;
+            *input = Input::decode(&mut data)?;
+        }
+        profile.integration_ms = data.word()?;
+        profile.hop = data.word()?;
+        profile.window = data.byte()?;
+        let remove_mean = data.byte()?;
+        profile.remove_mean = remove_mean != 0;
+        profile.maximum_angle = data.float()?;
+        let resend_enabled = if version >= SINGLE_VERSION {
+            let enabled = data.byte()?;
+            profile.resend_enabled = enabled != 0;
+            profile.resend_ms = data.word()?;
+            enabled
+        } else {
+            0
+        };
+        if profile.double {
+            profile.absolute_velocity_minimum = data.word()? as i16;
+        }
+        if !data.0.is_empty()
+            || remove_mean > 1
+            || resend_enabled > 1
+            || profile.name.trim() != profile.name
+        {
+            return Err("Invalid profile fields".into());
+        }
         profile.encode()?;
         Ok(profile)
     }
@@ -248,6 +327,22 @@ pub fn validate_name(name: &str) -> Result<(), String> {
         return Err("Enter a profile name of 1–32 UTF-8 bytes".into());
     }
     Ok(())
+}
+
+pub fn duplicate_name(source: &str, profiles: &[Summary]) -> String {
+    for number in 1..=profiles.len() + 1 {
+        let suffix = if number == 1 {
+            " Copy".to_owned()
+        } else {
+            format!(" Copy {number}")
+        };
+        let end = source.floor_char_boundary(32 - suffix.len());
+        let name = format!("{}{suffix}", source[..end].trim_end());
+        if !profiles.iter().any(|profile| profile.name == name) {
+            return name;
+        }
+    }
+    unreachable!("The catalog has a bounded number of profiles");
 }
 
 pub fn key(slot: u8, revision: u32) -> Vec<u8> {
@@ -283,20 +378,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn duplicate_names_avoid_collisions_and_fit_utf8_limit() {
+        let source = "é".repeat(16);
+        let first = duplicate_name(&source, &[]);
+        assert!(first.ends_with(" Copy"));
+        validate_name(&first).unwrap();
+        let occupied = Summary {
+            slot: 2,
+            revision: 1,
+            name: first,
+        };
+        let second = duplicate_name(&source, &[occupied]);
+        assert!(second.ends_with(" Copy 2"));
+        validate_name(&second).unwrap();
+    }
+
+    #[test]
     fn profile_roundtrip_and_unidirectional_validation() {
         let mut profile = Profile {
             name: "EMG 1".into(),
             board: 1,
-            notches: vec![Notch::default(); 8],
-            ignored: vec![[50., 70.]; 16],
-            minimum_velocity: -5,
-            maximum_velocity: -30,
+            inputs: [
+                Input::default(),
+                Input {
+                    notches: vec![Notch::default(); 8],
+                    ignored: vec![[50., 70.]; 16],
+                    minimum_velocity: -5,
+                    maximum_velocity: -30,
+                    ..Input::default()
+                },
+            ],
             ..Profile::default()
         };
         let data = profile.encode().unwrap();
         assert_eq!(Profile::decode(&data).unwrap(), profile);
         assert!(Profile::decode(&data[..data.len() - 1]).is_err());
-        profile.maximum_velocity = 30;
+        profile.inputs[1].maximum_velocity = 30;
         assert!(profile.encode().is_err());
     }
 
@@ -310,10 +427,16 @@ mod tests {
         let profile = Profile {
             name: "Test profile".into(),
             board: 1,
-            notches: vec![Notch::default()],
-            ignored: vec![[50., 70.]],
-            minimum_velocity: -10,
-            maximum_velocity: -30,
+            inputs: [
+                Input::default(),
+                Input {
+                    notches: vec![Notch::default()],
+                    ignored: vec![[50., 70.]],
+                    minimum_velocity: -10,
+                    maximum_velocity: -30,
+                    ..Input::default()
+                },
+            ],
             ..Profile::default()
         };
         assert_eq!(Profile::decode(&bytes).unwrap(), profile);
@@ -336,5 +459,29 @@ mod tests {
             Profile::decode(&disabled_custom.encode().unwrap()).unwrap(),
             disabled_custom
         );
+    }
+
+    #[test]
+    fn double_profile_keeps_independent_inputs_and_rejects_bad_directions() {
+        let fixture: Vec<_> =
+            include_str!("../../exoskeleton_controller/tests/mobile_profile_double_vector.txt")
+                .split_whitespace()
+                .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+                .collect();
+        let mut profile = Profile::decode(&fixture).unwrap();
+        assert!(profile.double && profile.resend_enabled);
+        assert_eq!(profile.absolute_velocity_minimum, 5);
+        assert_eq!((profile.inputs[0].pga, profile.inputs[1].pga), (2, 1));
+        assert_eq!(profile.inputs[0].ignored, [[100., 110.]]);
+        assert_eq!(profile.inputs[1].ignored, [[50., 70.]]);
+        assert_eq!(profile.encode().unwrap(), fixture);
+        profile.inputs.swap(0, 1);
+        assert!(profile.encode().is_ok());
+        profile.inputs[0].minimum_velocity = 10;
+        profile.inputs[0].maximum_velocity = 30;
+        assert!(profile.encode().is_err());
+        profile.inputs[0].minimum_velocity = 0;
+        profile.inputs[0].maximum_velocity = -30;
+        assert!(profile.encode().is_err());
     }
 }

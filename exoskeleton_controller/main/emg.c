@@ -34,7 +34,8 @@ static uint32_t process_head[2], process_tail[2];
 static uint32_t raw_overwrites[2], processing_overruns[2], max_drain_us;
 static float scales[2];
 static int control_board = -1;
-static unsigned profile_board;
+static unsigned profile_board_mask;
+static uint16_t profile_velocity_minimum;
 static emg_detection_config detection_configs[2];
 static struct {
     bool ready, detected;
@@ -624,16 +625,16 @@ uint8_t emg_notch_adjust(unsigned b, uint8_t enabled, uint16_t frequency, uint16
     return STATUS_OK;
 }
 
-uint8_t emg_ignore_adjust(bool enabled, unsigned count, const ignore_range *ranges)
+static bool build_ignore_mask(bool enabled, unsigned count, const ignore_range *ranges,
+                              uint8_t mask[17])
 {
     if (count > MAX_IGNORE_RANGES) {
-        return STATUS_INVALID;
+        return false;
     }
-    uint8_t mask[17] = {0};
     for (unsigned n = 0; n < count; ++n) {
         if (!isfinite(ranges[n].low) || !isfinite(ranges[n].high) || ranges[n].low < 0 ||
             ranges[n].high > 500 || ranges[n].low > ranges[n].high) {
-            return STATUS_INVALID;
+            return false;
         }
         if (enabled && ranges[n].enabled) {
             for (unsigned bin = 0; bin < FFT_BINS; ++bin) {
@@ -643,6 +644,15 @@ uint8_t emg_ignore_adjust(bool enabled, unsigned count, const ignore_range *rang
                 }
             }
         }
+    }
+    return true;
+}
+
+uint8_t emg_ignore_adjust(bool enabled, unsigned count, const ignore_range *ranges)
+{
+    uint8_t mask[17] = {0};
+    if (!build_ignore_mask(enabled, count, ranges, mask)) {
+        return STATUS_INVALID;
     }
     portENTER_CRITICAL(&state_lock);
     ignore_enabled = enabled;
@@ -660,54 +670,84 @@ uint8_t emg_ignore_adjust(bool enabled, unsigned count, const ignore_range *rang
     return STATUS_OK;
 }
 
-uint8_t emg_profile_apply(unsigned b, board_config hardware, processing_config processing,
-                          emg_detection_config curve, const ignore_range *ranges, unsigned count)
+uint8_t emg_profile_apply(const emg_profile_config *profile)
 {
+    uint8_t excluded[2][17] = {{0}};
+    configuration_job job = {.boards = {emg_board(0), emg_board(1)},
+                             .verify_mask = profile->board_mask,
+                             .restart = true};
+    for (unsigned b = 0; b < 2; ++b) {
+        bool active = (profile->board_mask & (1u << b)) != 0;
+        const emg_profile_board *board = &profile->boards[b];
+        if (active) {
+            if (!build_ignore_mask(true, board->range_count, board->ranges, excluded[b])) {
+                return STATUS_INVALID;
+            }
+            job.boards[b] = board->hardware;
+        }
+        job.boards[b].active = active;
+    }
     emg_control_disable();
-    configuration_job job = {
-        .boards = {emg_board(0), emg_board(1)}, .verify_mask = 1u << b, .restart = true};
-    job.boards[b] = hardware;
-    job.boards[b].active = true;
-    job.boards[1 - b].active = false;
     capture_store(&capture_bridge_memory()->resend_ms[0], 0);
     capture_store(&capture_bridge_memory()->resend_ms[1], 0);
     uint8_t result = submit(&job);
     if (result != STATUS_OK) {
         return result;
     }
-    if (!emg_board(b).configured) {
-        return STATUS_HARDWARE_0 + b;
+    unsigned failed = profile->board_mask & ~emg_diagnostics().configured_mask;
+    if (failed) {
+        return STATUS_HARDWARE_0 + failed - 1;
     }
-    result = emg_ignore_adjust(count != 0, count, ranges);
-    if (result != STATUS_OK) {
-        return result;
+    // Preserve the desktop's shared ignore view for Single EMG. Double EMG
+    // installs separate masks; the mobile stream reads them from each curve.
+    if (profile->board_mask != 3) {
+        unsigned b = profile->board_mask == 2;
+        const emg_profile_board *board = &profile->boards[b];
+        emg_ignore_adjust(board->range_count != 0, board->range_count, board->ranges);
     }
     portENTER_CRITICAL(&state_lock);
-    profile_board = b;
-    processing.revision = processors[b].revision;
-    processing.fourier_enabled = processing.integration_enabled = true;
-    processors[b] = processing;
-    curve.revision = detection_configs[b].revision + 1;
-    memcpy(curve.excluded, ignore_mask, sizeof(curve.excluded));
-    detection_configs[b] = curve;
-    invalidate(b);
+    profile_board_mask = profile->board_mask;
+    profile_velocity_minimum = profile->absolute_velocity_minimum;
+    for (unsigned b = 0; b < 2; ++b) {
+        if (!(profile_board_mask & (1u << b))) {
+            continue;
+        }
+        processing_config processing = profile->boards[b].processing;
+        emg_detection_config curve = profile->boards[b].curve;
+        processing.revision = processors[b].revision;
+        processing.fourier_enabled = processing.integration_enabled = true;
+        processors[b] = processing;
+        curve.revision = detection_configs[b].revision + 1;
+        memcpy(curve.excluded, excluded[b], sizeof(curve.excluded));
+        detection_configs[b] = curve;
+        invalidate(b);
+    }
     portEXIT_CRITICAL(&state_lock);
     xTaskNotifyGive(processing_task_handle);
     return STATUS_OK;
 }
 
-emg_profile_decision emg_profile_latest(void)
+// Caller holds state_lock.
+static emg_profile_decision profile_decision(unsigned b, uint64_t now)
 {
-    uint64_t now = (uint64_t)esp_timer_get_time();
-    portENTER_CRITICAL(&state_lock);
-    unsigned b = profile_board;
-    emg_profile_decision result = {
+    return (emg_profile_decision){
         .valid = boards[b].active && boards[b].configured &&
                  processing_result_fresh(detections[b].ready, now, detections[b].published_us,
                                          (uint64_t)(processors[b].hop + 100) * 1000),
         .velocity = detections[b].velocity,
         .published_us = detections[b].published_us,
     };
+}
+
+emg_profile_decision emg_profile_latest(void)
+{
+    uint64_t now = (uint64_t)esp_timer_get_time();
+    portENTER_CRITICAL(&state_lock);
+    emg_profile_decision result =
+        profile_board_mask == 3
+            ? emg_profile_combine(profile_decision(0, now), profile_decision(1, now),
+                                  profile_velocity_minimum)
+            : profile_decision(profile_board_mask == 2, now);
     portEXIT_CRITICAL(&state_lock);
     return result;
 }
