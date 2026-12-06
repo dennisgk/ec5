@@ -13,6 +13,7 @@
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "protocol.h"
+#include "sd_record.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #include <stdatomic.h>
@@ -302,7 +303,8 @@ static void worker(void *unused)
         ble_job job;
         bool streaming = atomic_load(&stream_subscribed) && mobile_stream_mask() &&
                          atomic_load(&connection) != BLE_HS_CONN_HANDLE_NONE;
-        if (xQueueReceive(requests, &job, pdMS_TO_TICKS(streaming ? 5 : 50)) == pdTRUE &&
+        unsigned wait_ms = sd_record_downloading() ? 1 : streaming ? 5 : 50;
+        if (xQueueReceive(requests, &job, pdMS_TO_TICKS(wait_ms)) == pdTRUE &&
             job.generation == atomic_load(&generation) &&
             job.connection == atomic_load(&connection)) {
             uint16_t id = read_u16(job.bytes + 2);
@@ -381,8 +383,8 @@ static void worker(void *unused)
                 notify(mode_handle, mode, sizeof(mode));
             }
         }
-        if (streaming && current_generation == atomic_load(&generation) &&
-            (int32_t)(now - backoff_until) >= 0) {
+        if ((streaming || sd_record_downloading()) &&
+            current_generation == atomic_load(&generation) && (int32_t)(now - backoff_until) >= 0) {
             mobile_stream_poll();
             uint8_t packet[244];
             unsigned mtu = ble_att_mtu(atomic_load(&connection));
@@ -391,9 +393,13 @@ static void worker(void *unused)
                 capacity = sizeof(packet);
             }
             if (!uxQueueMessagesWaiting(requests)) {
-                size_t size = mobile_stream_next(packet, capacity);
+                bool downloading = sd_record_downloading();
+                size_t size = downloading ? sd_record_download_next(packet, capacity)
+                                          : mobile_stream_next(packet, capacity);
                 if (size && !notify(stream_handle, packet, size)) {
-                    mobile_stream_drop();
+                    if (!downloading) {
+                        mobile_stream_drop();
+                    }
                     backoff_until = now + pdMS_TO_TICKS(30);
                 }
             }

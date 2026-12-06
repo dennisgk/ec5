@@ -170,7 +170,13 @@ bool capture_bridge_resume(void)
 
 uint64_t capture_bridge_time_us(const capture_record *record)
 {
-    return hp_origin + capture_ticks_to_us(capture_ticks(record) - tick_origin, shared.period_q19);
+    return capture_clock_time_us(capture_ticks(record), tick_origin, hp_origin, shared.period_q19);
+}
+
+uint64_t capture_bridge_now_us(void)
+{
+    return capture_clock_time_us(ulp_lp_core_lp_timer_get_cycle_count(), tick_origin, hp_origin,
+                                 shared.period_q19);
 }
 
 void capture_bridge_check_progress(void)

@@ -45,6 +45,52 @@ Double EMG plots both boards in different colors. Detection also shows their
 combined velocity after the deadband.
 Plot telemetry may be decimated or skipped when the BLE link is busy.
 
+## Record
+
+Select **Double EMG Raw Profile**, a saved Double EMG profile, and **Manual Box
+1-9**, then Start. Auto, Angle Control and Signals streaming must be stopped.
+Recording inhibits motor output and locks the other activity pages until Stop.
+Only hardware gains/cutoffs and the profile's resend setting are used: software
+notches, integration, FFT and detection are disabled for this raw acquisition.
+
+The manual value starts at zero. Type a digit into the focused textbox: 1–9 map
+to -1, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1. Each keystroke updates the value
+and clears the textbox. Negative means extension; positive means contraction.
+The graph shows both raw EMGs in mV and the manual value, with independent
+Autoscroll X / Autoscroll Y switches and an X window in seconds.
+
+Full-rate EMG and manual-input events are written continuously to
+`/sdcard/records/<id>.bin`. The live graph uses the reduced Signals preview;
+preview gaps do not imply gaps in the saved recording. Manual events receive
+ESP32 timestamps on arrival and retain the host input elapsed time as well.
+BLE input latency remains, but both recorded event types use the **same LP
+acquisition clock**, including the recording start/end. Time zero is established
+after SD setup finishes, with an initial manual value of zero. The plot follows
+received EMG timestamps and holds future manual events until the EMG preview
+catches up; it never extends the manual trace using a phone/PC stopwatch.
+Version-2 recording files identify this clock domain. Older version-1 files can
+still be exported, but their metadata warns that mixed-clock alignment cannot
+be verified or retroactively repaired.
+
+A low-priority HP task batches SD writes through a bounded 2,048-event queue
+(48 KiB, approximately one second at two 1 kHz inputs). LP acquisition never
+waits for storage. Storage stalls, queue overflow and SD errors are reported;
+they cannot be guaranteed away. The file is flushed/synced about once a second
+and finalized on Stop or BLE disconnect. Sudden power loss may leave an
+incomplete file. No recording auto-resumes after reboot.
+
+After Stop, **Save data** downloads the entire SD recording with offset-based
+recovery and CRC32 verification, then exports `samples.csv`, `recording.bin`,
+`profile.bin`, readable profile settings and timestamp/unit notes. CSV preserves
+device microsecond timestamps, signed ADC counts, mV, per-board sequences,
+manual events and sequence gaps; rows retain acquisition/queue order.
+The default local folder is Documents/BrachiFlex Recordings. On iPhone use
+Files → On My iPhone → BrachiFlex. Downloading does not delete the SD file.
+Use **Load latest SD recording** to retrieve the last file after reconnecting
+or restarting the app/device. Older files remain available on the SD card.
+An incomplete or corrupt file is retained locally as `recording.part` with
+an explicit export error; it is never silently presented as complete data.
+
 Controls use 18-point text and at least 48-point interaction heights on Windows
 and iPhone. Angle settings include Fast/Gentle presets and custom gain, speed,
 acceleration and deadband. Stop hold before applying a preset. Fast defaults are

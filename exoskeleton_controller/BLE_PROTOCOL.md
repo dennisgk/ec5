@@ -67,6 +67,53 @@ The worker caches its last result and rejects ID reuse with different bytes.
 | 12 | empty | Commit staged profile. Returns slot u8 and revision u32 |
 | 13 | slot u8, revision u32 | Enable Auto using the matching revision while stopped |
 | 14 | slot u8, revision u32, mask u8 | Apply Signals subscription. Returns epoch u16 |
+| 15 | slot u8, revision u32, enabled u8, host Unix us u64 | Start/stop SD raw Double EMG recording; start returns epoch u16, device start us u64, recording ID u32 |
+| 16 | recording ID u32, manual step i8 (-4..4), host elapsed us u64 | Append manual event to SD; returns device timestamp u64 |
+| 17 | recording ID u32 (0 = latest) | Closed-file information: ID u32, bytes u32, error u8, finalized u8, discarded u32 |
+| 18 | recording ID u32, offset u32, credits u8 (0..32) | Read up to credits file notifications starting at offset; zero closes the reader |
+
+Recording requires a Double EMG profile, no active angle/Auto controller and no
+existing Signals subscription. It inhibits motor output before applying hardware
+settings. Software notch, integration, FFT and detection are disabled; acquisition
+continues on LP. Profile activation, calibration and Signals subscription are
+rejected during recording. Operation 15 with enabled=0 ends acquisition without
+selecting a motor mode. Stop/disconnect drains and finalizes the SD file.
+
+Mobile mode flags add bit 2 for recording (mode stays Stopped), bit 3 for fatal
+SD error and bit 4 for discarded recording events. Live raw preview retains
+Signals' rate reduction and fragment schema. Full-rate samples stay on SD.
+The acquisition path only enqueues fixed 24-byte records, without blocking or
+per-sample allocation. A priority-3 HP task writes batches through a 2,048-event
+queue, syncs periodically and finalizes on Stop. No filesystem calls run on LP.
+
+Download notifications on Stream are `[version=2 u8, kind=16 u8, recording ID u32,
+offset u32, data...]`, fitting ATT MTU-3 (up to 244 bytes). They are only sent
+after explicit credits and only with recording stopped. The laptop advances
+only contiguous offsets, re-requests missing bytes, and validates the file CRC.
+Credits bound server work; disconnect closes the reader. No SD file is deleted
+after download. `/records/latest.id` identifies the most recently started file.
+
+SD binary format, little-endian: 80-byte header, profile bytes, then fixed
+24-byte items. Header offsets: 0 magic `EC5REC01`; 8 version u16=2; 10 data offset
+u16; 12 item size u16=24; 14 profile size u16; 16 ID u32; 20 profile slot u8;
+24 profile revision u32; 28 clock domain u32=1 (LP acquisition); 32 start us u64;
+40 end us u64; 48 discarded u32;
+52 error u32 (0=none, 1=queue full, 2=write/size limit, 3=sync/close);
+56 finalized u32; 60 CRC32 u32 of profile+items; 64 host Start-command Unix us u64;
+72 independent HP esp_timer start reference u64 (diagnostic only).
+Other bytes are reserved zero. Item offsets: 0 kind u8 (0=EMG, 1=manual);
+1 board u8; 2 manual step i8; 4 device time us u64; EMG has sequence u32 at 12
+and signed raw ADC i32 at 16; manual has host input elapsed us u64 at 12.
+Other item bytes are reserved zero. No software filtering/display decimation
+is applied to SD samples. Manual value is step/4; arrival timestamp uses the
+acquisition clock, with BLE input latency still present.
+Start time is established only after slow SD preparation finishes, together
+with the queued initial manual=0 event. Manual/start/end timestamps sample the
+same LP counter mapping as EMG, never the independent HP timer. The preview X
+axis follows received EMG device time and clips manual trace continuation at
+that watermark; host stopwatch progress does not extend or shift any trace.
+Legacy file version 1 is readable with an explicit mixed-clock warning, not a
+claim of verified alignment. Its unknown clock offset cannot be reconstructed.
 
 State: `[version u8, bluetooth_owner u8, flags u8, motor_fault u8,
 measured_degrees f32, target_degrees f32, motor_velocity_rad_s f32, sequence u32]`.

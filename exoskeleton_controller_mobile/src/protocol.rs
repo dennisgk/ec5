@@ -23,6 +23,9 @@ pub struct Runtime {
     pub slot: u8,
     pub recovering: bool,
     pub waiting_for_fft: bool,
+    pub recording: bool,
+    pub recording_error: bool,
+    pub recording_gaps: bool,
     pub revision: u32,
     pub epoch: u16,
     pub mask: u8,
@@ -36,7 +39,7 @@ impl Runtime {
         if bytes.len() != 20
             || bytes[0] != 1
             || bytes[2] > 16
-            || bytes[3] > 3
+            || bytes[3] > 31
             || bytes[10] > 63
             || bytes[11] > 2
         {
@@ -58,6 +61,9 @@ impl Runtime {
             slot: bytes[2],
             recovering: bytes[3] & 1 != 0,
             waiting_for_fft: bytes[3] & 2 != 0,
+            recording: bytes[3] & 4 != 0,
+            recording_error: bytes[3] & 8 != 0,
+            recording_gaps: bytes[3] & 16 != 0,
             revision: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
             epoch: u16::from_le_bytes(bytes[8..10].try_into().unwrap()),
             mask: bytes[10],
@@ -122,6 +128,10 @@ pub fn command(operation: u8, id: u16, payload: &[u8]) -> Result<Vec<u8>, String
         11 if (3..=16).contains(&payload.len()) => payload.len(),
         13 => 5,
         14 => 6,
+        15 => 14,
+        16 => 13,
+        17 => 4,
+        18 => 9,
         _ => return Err("Unknown BLE operation".into()),
     };
     if payload.len() != length {

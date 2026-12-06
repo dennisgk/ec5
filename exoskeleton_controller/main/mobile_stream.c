@@ -40,6 +40,7 @@ static uint32_t point_interval = 4000, spectrum_interval;
 static float raw_scale[2];
 static uint8_t mask, board_mask;
 static atomic_uint subscribed;
+static atomic_bool recording;
 static uint16_t epoch;
 static struct {
     uint8_t bytes[BATCH_BYTES];
@@ -58,6 +59,7 @@ void mobile_stream_configure(uint8_t next_mask, unsigned selected_mask, unsigned
         ++epoch;
     }
     mask = next_mask;
+    atomic_store(&recording, false);
     board_mask = selected_mask;
     memset(spectra, 0, sizeof(spectra));
     if (mask) {
@@ -75,6 +77,19 @@ void mobile_stream_configure(uint8_t next_mask, unsigned selected_mask, unsigned
     }
     atomic_store(&subscribed, mask);
     portEXIT_CRITICAL(&guard);
+}
+
+void mobile_stream_recording(bool enabled, unsigned mtu)
+{
+    mobile_stream_configure(enabled ? 1 : 0, enabled ? 3 : 0, mtu);
+    portENTER_CRITICAL(&guard);
+    atomic_store(&recording, enabled);
+    portEXIT_CRITICAL(&guard);
+}
+
+bool mobile_stream_is_recording(void)
+{
+    return atomic_load(&recording);
 }
 
 uint16_t mobile_stream_epoch(void)

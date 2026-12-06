@@ -123,6 +123,17 @@ static void decoding_and_time(void)
     const uint64_t long_uptime = UINT64_C(1000000000000);
     assert(capture_ticks_to_us(long_uptime, period) == long_uptime * period / 524288);
     assert(capture_ticks_to_us(0, period) == 0);
+    // Manual/start events must use the identical LP mapping as EMG samples,
+    // even after the independent HP timer has drifted several seconds ahead.
+    uint64_t tick_origin = UINT64_C(0xfffffff0);
+    uint64_t now_ticks = tick_origin + UINT64_C(600000000);
+    uint64_t hp_origin = 500000;
+    uint64_t manual = capture_clock_time_us(now_ticks, tick_origin, hp_origin, period);
+    uint64_t sample = capture_clock_time_us(now_ticks - 30, tick_origin, hp_origin, period);
+    uint64_t independent_hp_now = manual + 4000000;
+    assert(manual >= sample);
+    assert(manual - sample <= capture_ticks_to_us(30, period) + 1);
+    assert(independent_hp_now - sample > 4000000);
 }
 
 static DWORD WINAPI mailbox_reader(void *unused)

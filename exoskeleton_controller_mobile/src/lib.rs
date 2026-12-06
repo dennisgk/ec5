@@ -4,6 +4,8 @@ mod model;
 mod pages;
 mod profile;
 mod protocol;
+mod record;
+mod record_file;
 mod signals;
 use eframe::egui;
 use std::time::{Duration, Instant};
@@ -15,6 +17,7 @@ enum Page {
     Angle,
     Auto,
     Signals,
+    Record,
 }
 struct App {
     ble: ble::Ble,
@@ -45,6 +48,7 @@ struct App {
     signal_mask: u8,
     window_text: String,
     graphs: signals::Graphs,
+    record: record::Recording,
     active_profile: Option<profile::Summary>,
     active_lookup: Option<(u8, u32)>,
     catalog_requested: bool,
@@ -109,6 +113,7 @@ impl App {
             signal_mask: 1,
             window_text: "1.5".into(),
             graphs: Default::default(),
+            record: Default::default(),
             active_profile: None,
             active_lookup: None,
             catalog_requested: false,
@@ -149,6 +154,9 @@ impl App {
                     self.dynamics.copy_from_slice(&settings[4..8]);
                 }
                 ble::Event::Disconnected => {
+                    if self.record.locked() {
+                        self.record.finish("Disconnected. Recording remains on SD; reconnect and use Save data or Load latest SD recording.");
+                    }
                     self.connected = None;
                     self.page = Page::Connect;
                     self.busy = false;
@@ -170,6 +178,16 @@ impl App {
                     }
                 }
                 ble::Event::Runtime(state) => {
+                    if self.record.running
+                        && state.recording
+                        && self.record_epoch_matches(state.epoch)
+                    {
+                        self.record.confirmed = true;
+                    }
+                    if self.record.running && self.record.confirmed && !state.recording {
+                        self.record
+                            .finish("Recording ended on the device. The file remains on SD; use Save data to download.");
+                    }
                     if self.runtime.epoch != state.epoch
                         || self.runtime.mode != state.mode
                         || self.runtime.slot != state.slot
@@ -237,18 +255,63 @@ impl App {
                         self.signal_slot = self.draft_slot;
                     }
                 }
+                ble::Event::RecordingStarted(epoch, started, id) => {
+                    self.record.begin(epoch, started, id);
+                }
+                ble::Event::RecordingStopped => self
+                    .record
+                    .finish("Stopped. Saved on SD. Save data downloads the complete recording."),
+                ble::Event::ManualRecorded(id, step, time) => {
+                    self.record.manual_ack(id, step, time)
+                }
+                ble::Event::RecordingAvailable(id, size, error, complete, dropped) => {
+                    self.record.id = id;
+                    self.record.status = format!(
+                        "SD recording {id:08x}: {size} bytes · finalized {complete} · SD error {error} · discarded {dropped}. Save data to download."
+                    );
+                }
+                ble::Event::DownloadProgress(done, total) => {
+                    self.record.status = format!(
+                        "Downloading SD recording: {done} / {total} bytes ({:.0}%)",
+                        f64::from(done) * 100. / f64::from(total)
+                    )
+                }
+                ble::Event::RecordingDownloaded(path) => {
+                    self.record.pending = false;
+                    self.record.status = format!("Saved {}", path.display());
+                }
                 ble::Event::Error(e) => {
+                    self.record.pending = false;
                     self.error = e;
                 }
                 ble::Event::Done => self.busy = false,
             }
         }
         for batch in self.ble.samples.try_iter() {
+            self.record.push_preview(&batch);
             if self.runtime.mask & batch.subscription_bit() != 0
                 && self.runtime.epoch == batch.epoch
             {
                 self.graphs.push(batch);
             }
+        }
+        while let Some(manual) = self.record.manual_pending.front() {
+            if self
+                .ble
+                .send(ble::Work::ManualRecording {
+                    id: manual.id,
+                    step: manual.step,
+                    host_elapsed_us: manual.host_elapsed_us,
+                })
+                .is_err()
+            {
+                break;
+            }
+            self.record.manual_pending.pop_front();
+        }
+        if self.record.stop_requested && !self.busy && self.record.manual_pending.is_empty() {
+            self.record.stop_requested = false;
+            self.send(ble::Work::StopRecording);
         }
     }
     fn connect_ui(&mut self, ui: &mut egui::Ui) {
@@ -558,10 +621,16 @@ impl eframe::App for App {
                     (Page::Angle, "Angle Control"),
                     (Page::Auto, "Auto"),
                     (Page::Signals, "Signals"),
+                    (Page::Record, "Record"),
                 ] {
                     if ui
                         .add_enabled(
-                            page == Page::Connect || self.connected.is_some(),
+                            page == Page::Connect
+                                || (page == Page::Record
+                                    && (self.connected.is_some() || self.record.has_data()))
+                                || (self.connected.is_some()
+                                    && !self.record.locked()
+                                    && !self.runtime.recording),
                             egui::Button::new(title).selected(self.page == page),
                         )
                         .clicked()
@@ -571,7 +640,7 @@ impl eframe::App for App {
                 }
             });
         });
-        let needs_catalog = matches!(self.page, Page::Config | Page::Auto)
+        let needs_catalog = matches!(self.page, Page::Config | Page::Auto | Page::Record)
             || (self.page == Page::Signals && self.runtime.mode == protocol::Mode::Stopped);
         if self.connected.is_some() && needs_catalog && !self.busy && !self.catalog_requested {
             self.catalog_requested = true;
@@ -592,6 +661,7 @@ impl eframe::App for App {
                 Page::Angle => self.angle_ui(ui),
                 Page::Auto => self.auto_ui(ui),
                 Page::Signals => self.signals_ui(ui),
+                Page::Record => self.record_ui(ui),
             });
         });
         ctx.request_repaint_after(Duration::from_millis(33));

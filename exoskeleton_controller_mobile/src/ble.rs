@@ -10,7 +10,12 @@ use btleplug::{
 };
 use crossbeam_channel::{Receiver, Sender, bounded};
 use futures::StreamExt;
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    io::Write,
+    path::PathBuf,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 use tokio::sync::{mpsc, watch};
 
 #[derive(Clone, Debug)]
@@ -24,6 +29,15 @@ pub enum Work {
     Disconnect,
     Command(u8, Vec<u8>),
     ListProfiles,
+    StartRecording(u8, u32),
+    StopRecording,
+    ManualRecording {
+        id: u32,
+        step: i8,
+        host_elapsed_us: u64,
+    },
+    FindRecording,
+    DownloadRecording(u32, String),
     ReadProfile(u8, u32),
     DuplicateProfile {
         slot: u8,
@@ -53,6 +67,12 @@ pub enum Event {
     Profiles(Vec<Summary>),
     ProfileLoaded(Summary, Profile),
     ProfileSaved(Summary, Profile),
+    RecordingStarted(u16, u64, u32),
+    RecordingStopped,
+    ManualRecorded(u32, i8, u64),
+    RecordingAvailable(u32, u32, u8, bool, u32),
+    DownloadProgress(u32, u32),
+    RecordingDownloaded(PathBuf),
     Error(String),
     Done,
 }
@@ -69,7 +89,7 @@ impl Ble {
         let (target, targets) = watch::channel(None);
         let (stop, stops) = watch::channel(0);
         let (events, received) = bounded(64);
-        let (samples, sample_rx) = bounded(32);
+        let (samples, sample_rx) = bounded(256);
         std::thread::spawn(move || {
             match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -113,10 +133,15 @@ struct Link {
     assembly: Assembly,
     samples: Sender<Batch>,
     stop: watch::Receiver<u64>,
+    download_packets: VecDeque<Vec<u8>>,
 }
 impl Link {
     fn forward(&mut self, notification: &ValueNotification, events: &Sender<Event>) {
-        if notification.uuid == protocol::STATE {
+        if notification.uuid == protocol::STREAM && notification.value.starts_with(&[2, 16]) {
+            if self.download_packets.len() < 64 {
+                self.download_packets.push_back(notification.value.clone());
+            }
+        } else if notification.uuid == protocol::STATE {
             if let Ok(state) = State::decode(&notification.value) {
                 let _ = events.try_send(Event::State(state));
             }
@@ -145,7 +170,7 @@ impl Link {
         let bytes = protocol::command(operation, id, payload)?;
         let mut stop = self.stop.clone();
         let exchange = tokio::time::timeout(
-            Duration::from_secs(if operation == 12 { 8 } else { 3 }),
+            Duration::from_secs(if matches!(operation, 12 | 15) { 10 } else { 3 }),
             self.exchange_result(&bytes, operation, id, events),
         );
         let result = if operation == 7 {
@@ -201,7 +226,7 @@ impl Link {
                 10 => "EMG acquisition core is unavailable",
                 12 => "Request canceled or profile changed. Refresh the profile list",
                 13 => "Bluetooth does not own control",
-                14 => "SD card or profile catalog unavailable",
+                14 => "SD card unavailable or recording/profile I/O failed",
                 _ => "Controller rejected command",
             };
             return Err(format!("{reason} (code {})", result[4]));
@@ -306,6 +331,7 @@ impl Link {
             slot: result[0],
             revision: u32::from_le_bytes(result[1..].try_into().unwrap()),
             name: profile.name.trim().to_owned(),
+            double: profile.double,
         };
         let _ = events.try_send(Event::ProfileSaved(saved, profile));
         Ok(())
@@ -328,6 +354,7 @@ fn profile_summary(slot: u8, bytes: &[u8]) -> Result<Summary, String> {
         slot,
         revision,
         name: name.into(),
+        double: bytes[4] == 3,
     })
 }
 
@@ -421,6 +448,7 @@ async fn connect(
                 assembly: Assembly::default(),
                 samples,
                 stop,
+                download_packets: VecDeque::new(),
             },
             name,
             state,
@@ -433,6 +461,102 @@ async fn connect(
         let _ = peripheral.disconnect().await;
     }
     result
+}
+
+fn recording_info(bytes: &[u8]) -> Result<(u32, u32, u8, bool, u32), String> {
+    if bytes.len() != 14 || bytes[9] > 1 {
+        return Err("Invalid SD recording information".into());
+    }
+    let number = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    let (id, size) = (number(0), number(4));
+    if id == 0 || size < crate::record_file::HEADER_SIZE as u32 || size > 0x7ffff000 {
+        return Err("Invalid SD recording length or identifier".into());
+    }
+    Ok((id, size, bytes[8], bytes[9] != 0, number(10)))
+}
+
+impl Link {
+    async fn download_recording(
+        &mut self,
+        id: u32,
+        folder: &str,
+        events: &Sender<Event>,
+    ) -> Result<(), String> {
+        let info = self.send(17, &id.to_le_bytes(), events).await?;
+        let (actual, size, _, _, _) = recording_info(&info)?;
+        if actual != id {
+            return Err("SD recording changed".into());
+        }
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_micros();
+        let path = PathBuf::from(folder).join(format!("recording-{id:08x}-{stamp}"));
+        std::fs::create_dir_all(&path)
+            .map_err(|e| format!("Cannot create download folder: {e}"))?;
+        let file = std::fs::File::create(path.join("recording.part")).map_err(|e| e.to_string())?;
+        let mut file = std::io::BufWriter::new(file);
+        self.download_packets.clear();
+        let mut offset = 0u32;
+        let mut failures = 0;
+        let mut progress = Instant::now();
+        let mut stop = self.stop.clone();
+        let transfer = async {
+            while offset < size {
+                let before = offset;
+                let mut request = id.to_le_bytes().to_vec();
+                request.extend(offset.to_le_bytes());
+                request.push(32);
+                self.send(18, &request, events).await?;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                let mut packets = 0;
+                while packets < 32 && offset < size {
+                    let packet = if let Some(packet) = self.download_packets.pop_front() { packet }
+                    else {
+                        let notification = tokio::select! {
+                            _ = stop.changed() => return Err("Download canceled by Stop; SD file is retained".into()),
+                            n = tokio::time::timeout_at(deadline, self.notifications.next()) => match n {
+                                Ok(Some(n)) => n,
+                                Ok(None) => return Err("BLE disconnected; SD recording is retained".into()),
+                                Err(_) => break,
+                            },
+                        };
+                        if notification.uuid != protocol::STREAM || !notification.value.starts_with(&[2,16]) {
+                            self.forward(&notification, events);
+                            continue;
+                        }
+                        notification.value
+                    };
+                    let bytes = match crate::record_file::download_chunk(&packet, id, offset, size)? {
+                        crate::record_file::DownloadChunk::Data(bytes) => bytes,
+                        crate::record_file::DownloadChunk::Skip => continue,
+                        crate::record_file::DownloadChunk::Gap => break,
+                    };
+                    file.write_all(bytes).map_err(|e| format!("Download write failed: {e}"))?;
+                    offset += bytes.len() as u32;
+                    packets += 1;
+                }
+                if offset == before {
+                    failures += 1;
+                    if failures >= 3 { return Err(format!("SD download stalled at {offset} / {size} bytes; retry Save data")); }
+                } else { failures = 0; }
+                if progress.elapsed() >= Duration::from_millis(200) || offset == size {
+                    let _ = events.try_send(Event::DownloadProgress(offset, size));
+                    progress = Instant::now();
+                }
+            }
+            file.flush().map_err(|e| e.to_string())?;
+            Ok::<(), String>(())
+        }.await;
+        let mut close = id.to_le_bytes().to_vec();
+        close.extend([0; 5]);
+        let _ = self.send(18, &close, events).await;
+        transfer?;
+        drop(file);
+        crate::record_file::export(&path, id)?;
+        let _ = events.try_send(Event::RecordingDownloaded(path));
+        Ok(())
+    }
 }
 async fn worker(
     mut jobs: mpsc::Receiver<Work>,
@@ -490,6 +614,7 @@ async fn worker(
         let Some(work) = work else {
             return;
         };
+        let foreground = !matches!(&work, Work::ManualRecording { .. });
         let result: Result<(), String> = match work {
             Work::Scan => {
                 async {
@@ -578,6 +703,93 @@ async fn worker(
                 Some(active) => active.list_profiles(&events).await,
                 None => Err("Not connected".into()),
             },
+            Work::StartRecording(slot, revision) => match &mut link {
+                Some(active) => {
+                    async {
+                        let (_, profile) =
+                            active.read_saved_profile(slot, revision, &events).await?;
+                        if !profile.double {
+                            return Err("Recording requires a Double EMG profile".into());
+                        }
+                        let mut key = profile::key(slot, revision);
+                        key.push(1);
+                        key.extend(
+                            (SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_micros() as u64)
+                                .to_le_bytes(),
+                        );
+                        let result = active.send(15, &key, &events).await?;
+                        if result.len() != 14 {
+                            return Err(
+                                "Invalid recording acknowledgement; update EC5 firmware".into()
+                            );
+                        }
+                        let epoch = u16::from_le_bytes(result[..2].try_into().unwrap());
+                        let started = u64::from_le_bytes(result[2..10].try_into().unwrap());
+                        let id = u32::from_le_bytes(result[10..].try_into().unwrap());
+                        let _ = events.try_send(Event::RecordingStarted(epoch, started, id));
+                        Ok(())
+                    }
+                    .await
+                }
+                None => Err("Not connected".into()),
+            },
+            Work::StopRecording => match &mut link {
+                Some(active) => {
+                    async {
+                        active.send(15, &[0; 14], &events).await?;
+                        let _ = events.try_send(Event::RecordingStopped);
+                        Ok(())
+                    }
+                    .await
+                }
+                None => Err("Not connected".into()),
+            },
+            Work::ManualRecording {
+                id,
+                step,
+                host_elapsed_us,
+            } => match &mut link {
+                Some(active) => {
+                    async {
+                        let mut data = id.to_le_bytes().to_vec();
+                        data.push(step as u8);
+                        data.extend(host_elapsed_us.to_le_bytes());
+                        let reply = active.send(16, &data, &events).await?;
+                        if reply.len() != 8 {
+                            return Err("Invalid manual recording acknowledgement".into());
+                        }
+                        let _ = events.try_send(Event::ManualRecorded(
+                            id,
+                            step,
+                            u64::from_le_bytes(reply.try_into().unwrap()),
+                        ));
+                        Ok(())
+                    }
+                    .await
+                }
+                None => Err("Not connected: manual input was not recorded".into()),
+            },
+            Work::FindRecording => match &mut link {
+                Some(active) => {
+                    async {
+                        let reply = active.send(17, &[0; 4], &events).await?;
+                        let (id, size, error, complete, dropped) = recording_info(&reply)?;
+                        let _ = events.try_send(Event::RecordingAvailable(
+                            id, size, error, complete, dropped,
+                        ));
+                        Ok(())
+                    }
+                    .await
+                }
+                None => Err("Not connected".into()),
+            },
+            Work::DownloadRecording(id, folder) => match &mut link {
+                Some(active) => active.download_recording(id, &folder, &events).await,
+                None => Err("Not connected".into()),
+            },
             Work::ReadProfile(slot, revision) => match &mut link {
                 Some(active) => active.load_profile(slot, revision, &events).await,
                 None => Err("Not connected".into()),
@@ -660,6 +872,8 @@ async fn worker(
         if let Err(error) = result {
             let _ = events.try_send(Event::Error(error));
         }
-        let _ = events.try_send(Event::Done);
+        if foreground {
+            let _ = events.try_send(Event::Done);
+        }
     }
 }

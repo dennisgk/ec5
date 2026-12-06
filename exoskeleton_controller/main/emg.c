@@ -8,6 +8,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "mobile_stream.h"
+#include "sd_record.h"
 #include "telemetry.h"
 #include <string.h>
 
@@ -178,6 +179,7 @@ static bool accept_record(const capture_record *record)
     emg_sample sample = {.time_us = capture_bridge_time_us(record),
                          .raw = capture_raw(record),
                          .sequence = record->sequence};
+    sd_record_sample(b, &sample);
     telemetry_append(b, &sample, sizeof(sample), telemetry_epoch());
     portENTER_CRITICAL(&state_lock);
     bool processing = processors[b].integration_enabled || processors[b].fourier_enabled ||
@@ -670,7 +672,7 @@ uint8_t emg_ignore_adjust(bool enabled, unsigned count, const ignore_range *rang
     return STATUS_OK;
 }
 
-uint8_t emg_profile_apply(const emg_profile_config *profile)
+static uint8_t profile_apply(const emg_profile_config *profile, bool raw_only)
 {
     uint8_t excluded[2][17] = {{0}};
     configuration_job job = {.boards = {emg_board(0), emg_board(1)},
@@ -715,7 +717,10 @@ uint8_t emg_profile_apply(const emg_profile_config *profile)
         processing_config processing = profile->boards[b].processing;
         emg_detection_config curve = profile->boards[b].curve;
         processing.revision = processors[b].revision;
-        processing.fourier_enabled = processing.integration_enabled = true;
+        processing.fourier_enabled = processing.integration_enabled = !raw_only;
+        if (raw_only) {
+            processing.notch_enabled = false;
+        }
         processors[b] = processing;
         curve.revision = detection_configs[b].revision + 1;
         memcpy(curve.excluded, excluded[b], sizeof(curve.excluded));
@@ -725,6 +730,16 @@ uint8_t emg_profile_apply(const emg_profile_config *profile)
     portEXIT_CRITICAL(&state_lock);
     xTaskNotifyGive(processing_task_handle);
     return STATUS_OK;
+}
+
+uint8_t emg_profile_apply(const emg_profile_config *profile)
+{
+    return profile_apply(profile, false);
+}
+
+uint8_t emg_profile_apply_raw(const emg_profile_config *profile)
+{
+    return profile_apply(profile, true);
 }
 
 // Caller holds state_lock.

@@ -1,8 +1,10 @@
 #include "mobile_control.h"
 #include "control.h"
 #include "controller.h"
+#include "esp_timer.h"
 #include "mobile_profile.h"
 #include "mobile_stream.h"
+#include "sd_record.h"
 #include <string.h>
 
 // Owned by the BLE worker, with profile application serialized against USB.
@@ -26,6 +28,7 @@ static void stop_stream(void)
 {
     bool owns_preview = preview_slot && control_bluetooth() && !angle_snapshot().enabled;
     clear_stream();
+    sd_record_stop();
     if (owns_preview) {
         emg_activate(false);
     }
@@ -33,6 +36,7 @@ static void stop_stream(void)
 
 void mobile_control_disconnected(void)
 {
+    sd_record_download_close();
     upload.size = upload.received = 0;
     if (preview_slot) {
         control_command_lock();
@@ -49,7 +53,7 @@ bool mobile_profile_in_use(void)
     return a.automatic || mobile_stream_mask();
 }
 
-static uint8_t apply(const mobile_profile *profile, float *maximum)
+static uint8_t apply(const mobile_profile *profile, float *maximum, bool raw_only)
 {
     mobile_profile_settings settings;
     if (!mobile_profile_decode(profile->bytes, profile->size, &settings)) {
@@ -57,7 +61,8 @@ static uint8_t apply(const mobile_profile *profile, float *maximum)
     }
     profile_board_mask = settings.emg.board_mask;
     *maximum = settings.maximum_angle;
-    uint8_t status = emg_profile_apply(&settings.emg);
+    uint8_t status =
+        raw_only ? emg_profile_apply_raw(&settings.emg) : emg_profile_apply(&settings.emg);
     for (unsigned b = 0; b < 2 && !status; ++b) {
         if (profile_board_mask & (1u << b)) {
             status = emg_resend_parameters(b, settings.resend_ms);
@@ -118,7 +123,7 @@ static uint8_t enable_auto(const uint8_t *p)
     clear_stream();
     controller_inhibit(true);
     float maximum;
-    status = apply(profile, &maximum);
+    status = apply(profile, &maximum, false);
     if (status) {
         return status;
     }
@@ -160,7 +165,7 @@ static uint8_t subscribe(const uint8_t *p, unsigned mtu, uint8_t *reply, size_t 
             clear_stream();
             control_stop();
             float maximum;
-            status = apply(profile, &maximum);
+            status = apply(profile, &maximum, false);
             if (status) {
                 return status;
             }
@@ -178,6 +183,11 @@ uint8_t mobile_command(uint8_t op, const uint8_t *p, size_t n, unsigned mtu, uin
                        size_t *reply_size)
 {
     *reply_size = 0;
+    // Recording owns only acquisition. Motor mode changes require ending it first.
+    if ((mobile_stream_is_recording() || sd_record_busy()) &&
+        (op == 1 || op == 6 || op == 13 || op == 14)) {
+        return STATUS_NOT_READY;
+    }
     if (op <= 7) {
         if (op == 6 && n == 1 && p[0] == 1 && control_bluetooth() && !angle_snapshot().enabled) {
             stop_stream();
@@ -246,6 +256,77 @@ uint8_t mobile_command(uint8_t op, const uint8_t *p, size_t n, unsigned mtu, uin
         return n == 5 ? enable_auto(p) : STATUS_INVALID;
     case 14:
         return n == 6 ? subscribe(p, mtu, reply, reply_size) : STATUS_INVALID;
+    case 15: {
+        if (n != 14 || p[5] > 1) {
+            return STATUS_INVALID;
+        }
+        if (!p[5]) {
+            stop_stream();
+            // Stop succeeded even if the completed file reports discarded events.
+            // Loss and I/O failures remain visible in mode flags and file metadata.
+            return sd_record_busy() ? STATUS_NOT_READY : STATUS_OK;
+        }
+        if (angle_snapshot().enabled || mobile_stream_mask() || sd_record_busy()) {
+            return STATUS_NOT_READY;
+        }
+        uint8_t status = mobile_profiles_open();
+        if (status) {
+            return status;
+        }
+        const mobile_profile *profile = mobile_profile_get(p[0]);
+        mobile_profile_settings settings;
+        if (!profile || profile->revision != read_u32(p + 1)) {
+            return STATUS_CANCELLED;
+        }
+        if (!mobile_profile_decode(profile->bytes, profile->size, &settings) ||
+            settings.emg.board_mask != 3) {
+            return STATUS_INVALID;
+        }
+        control_stop(); // Inhibit all motor output before applying acquisition settings.
+        float maximum;
+        status = apply(profile, &maximum, true);
+        if (status) {
+            return status;
+        }
+        uint64_t host_time = read_u32(p + 6) | ((uint64_t)read_u32(p + 10) << 32);
+        status = sd_record_start(p[0], profile, host_time);
+        if (status) {
+            emg_activate(false);
+            return status;
+        }
+        preview_slot = p[0];
+        preview = *profile;
+        uint64_t started = sd_record_started();
+        mobile_stream_recording(true, mtu);
+        uint8_t *out = reply;
+        write_u16(&out, mobile_stream_epoch());
+        write_u32(&out, (uint32_t)started);
+        write_u32(&out, (uint32_t)(started >> 32));
+        write_u32(&out, sd_record_id());
+        *reply_size = 14;
+        return STATUS_OK;
+    }
+    case 16: {
+        if (n != 13 || !mobile_stream_is_recording()) {
+            return STATUS_INVALID;
+        }
+        uint64_t time = 0, host_elapsed = read_u32(p + 5) | ((uint64_t)read_u32(p + 9) << 32);
+        uint8_t status = sd_record_manual(read_u32(p), (int8_t)p[4], host_elapsed, &time);
+        if (!status) {
+            write_u32(&reply, (uint32_t)time);
+            write_u32(&reply, (uint32_t)(time >> 32));
+            *reply_size = 8;
+        }
+        return status;
+    }
+    case 17:
+        if (n != 4) {
+            return STATUS_INVALID;
+        }
+        *reply_size = 14;
+        return sd_record_info(read_u32(p), reply);
+    case 18:
+        return n == 9 ? sd_record_download(read_u32(p), read_u32(p + 4), p[8]) : STATUS_INVALID;
     default:
         return STATUS_INVALID;
     }
@@ -253,6 +334,9 @@ uint8_t mobile_command(uint8_t op, const uint8_t *p, size_t n, unsigned mtu, uin
 
 void mobile_control_state(uint8_t bytes[20])
 {
+    if (mobile_stream_is_recording() && (!sd_record_active() || !control_bluetooth())) {
+        stop_stream();
+    }
     angle_state a = angle_snapshot();
     unsigned mode = !a.enabled ? 0 : a.automatic ? 2 : 1;
     unsigned mask = mobile_stream_mask();
@@ -267,7 +351,9 @@ void mobile_control_state(uint8_t bytes[20])
     bytes[0] = 1;
     bytes[1] = mode;
     bytes[2] = active_slot;
-    bytes[3] = (a.recovering ? 1 : 0) | (a.waiting_for_fft ? 2 : 0);
+    bytes[3] = (a.recovering ? 1 : 0) | (a.waiting_for_fft ? 2 : 0) |
+               (mobile_stream_is_recording() ? 4 : 0) | (sd_record_error() >= 2 ? 8 : 0) |
+               (sd_record_dropped() ? 16 : 0);
     uint8_t *out = bytes + 4;
     write_u32(&out, shown ? shown->revision : 0);
     write_u16(&out, mobile_stream_epoch());

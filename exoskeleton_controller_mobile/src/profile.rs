@@ -10,6 +10,7 @@ pub struct Summary {
     pub slot: u8,
     pub revision: u32,
     pub name: String,
+    pub double: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -384,6 +385,7 @@ mod tests {
         assert!(first.ends_with(" Copy"));
         validate_name(&first).unwrap();
         let occupied = Summary {
+            double: false,
             slot: 2,
             revision: 1,
             name: first,

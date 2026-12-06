@@ -102,6 +102,7 @@ static inline emg_profile_decision emg_profile_combine(emg_profile_decision a,
 }
 
 uint8_t emg_profile_apply(const emg_profile_config *profile);
+uint8_t emg_profile_apply_raw(const emg_profile_config *profile);
 emg_profile_decision emg_profile_latest(void);
 typedef struct {
     board_config boards[2];

@@ -17,8 +17,8 @@ pub const LABELS: [&str; 6] = [
 
 #[derive(Clone, Copy)]
 pub struct Point {
-    milliseconds: u32,
-    value: f32,
+    pub milliseconds: u32,
+    pub value: f32,
     velocity: f32,
     detected: bool,
 }
@@ -436,6 +436,15 @@ fn relative_time(milliseconds: u32, origin: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recording_download_packets_do_not_enter_live_preview_decoder() {
+        let mut receiver = Assembly::default();
+        assert!(
+            receiver
+                .push(&[2, 16, 42, 0, 0, 0, 0, 0, 0, 0, 123])
+                .is_none()
+        );
+    }
     #[test]
     fn interrupted_notification_drops_batch_and_next_batch_recovers() {
         let mut receiver = Assembly::default();

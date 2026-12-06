@@ -144,3 +144,11 @@ static inline uint64_t capture_ticks_to_us(uint64_t ticks, uint32_t period_q19)
     // Split the product so long uptimes do not overflow a 64-bit intermediate.
     return (ticks >> 19) * period_q19 + ((ticks & 0x7FFFF) * period_q19 >> 19);
 }
+
+// Use one fixed mapping for both acquisition records and HP-originated events.
+// An esp_timer timestamp cannot be substituted after the two clocks have drifted.
+static inline uint64_t capture_clock_time_us(uint64_t ticks, uint64_t tick_origin,
+                                             uint64_t hp_origin, uint32_t period_q19)
+{
+    return hp_origin + capture_ticks_to_us(ticks - tick_origin, period_q19);
+}
