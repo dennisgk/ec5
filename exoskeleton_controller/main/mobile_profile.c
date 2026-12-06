@@ -113,13 +113,39 @@ static bool decode_board(const uint8_t **cursor, const uint8_t *end, emg_profile
 
 bool mobile_profile_decode(const uint8_t *data, size_t size, mobile_profile_settings *s)
 {
-    if (size < 2 || size > MOBILE_PROFILE_BYTES || data[0] < 1 || data[0] > 3 ||
+    if (size < 2 || size > MOBILE_PROFILE_BYTES || data[0] < 1 || data[0] > 6 ||
         data[1] > size - 2 || !valid_name(data + 2, data[1])) {
         return false;
     }
     unsigned version = data[0];
     const uint8_t *p = data + 2 + data[1], *end = data + size;
     *s = (mobile_profile_settings){0};
+    if (version >= 4) {
+        if (end - p != 11) {
+            return false;
+        }
+        s->emg.detector_type = (uint8_t)(version - 3);
+        s->emg.board_mask = 3;
+        s->emg.flexion_maximum = (int16_t)read_u16(p);
+        s->emg.extension_minimum = (int16_t)read_u16(p + 2);
+        s->maximum_angle = read_float(p + 4);
+        uint16_t interval = read_u16(p + 9);
+        if (s->emg.flexion_maximum < 0 || s->emg.flexion_maximum > 500 ||
+            s->emg.extension_minimum > 0 || s->emg.extension_minimum < -500 || p[8] > 1 ||
+            interval < 100 || !isfinite(s->maximum_angle) || s->maximum_angle <= 0 ||
+            s->maximum_angle > 180) {
+            return false;
+        }
+        s->resend_ms = p[8] ? interval : 0;
+        for (unsigned b = 0; b < 2; ++b) {
+            s->emg.boards[b].hardware =
+                (board_config){.ina_gain = 16, .adc_gain = 1, .high_pass = 200, .low_pass = 4500};
+            s->emg.boards[b].processing = (processing_config){
+                .integration_ms = 100, .hop = 128, .window = 1, .remove_mean = true};
+            s->emg.boards[b].curve = (emg_detection_config){.threshold = 0.001f, .maximum = 0.01f};
+        }
+        return true;
+    }
     if (version < 3) {
         if (p == end || *p > 1) {
             return false;

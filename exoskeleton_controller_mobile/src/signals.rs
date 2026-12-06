@@ -206,7 +206,7 @@ impl Graphs {
         }
     }
 
-    pub fn show(&self, ui: &mut egui::Ui, mask: u8, double: bool) {
+    pub fn show(&self, ui: &mut egui::Ui, mask: u8, double: bool, learned: bool) {
         let window = self.window.clamp(0.1, 30.);
         let right = self.latest.max(window);
         let boards = if double { 2 } else { 1 };
@@ -246,11 +246,20 @@ impl Graphs {
                     });
                 continue;
             }
-            let count = if kind == 5 { 1 } else { boards };
+            let unit = if kind == 4 && learned {
+                "Normalized command"
+            } else {
+                unit
+            };
+            let count = if kind == 5 || (kind == 4 && learned) {
+                1
+            } else {
+                boards
+            };
             if kind == 4 {
                 for (board, history) in self.time[kind][..count].iter().enumerate() {
                     if let Some(p) = history.back() {
-                        let input = if double {
+                        let input = if double && !learned {
                             format!("EMG {board} · ")
                         } else {
                             String::new()
@@ -258,12 +267,21 @@ impl Graphs {
                         ui.colored_label(
                             COLORS[board],
                             format!(
-                                "{input}{} · peak {:.6} · mapped {:+.1} rad/s",
-                                if p.detected {
+                                "{input}{} · {} {:.6} · mapped {:+.1} rad/s",
+                                if learned {
+                                    if p.value > 0. {
+                                        "Flexion"
+                                    } else if p.value < 0. {
+                                        "Extension"
+                                    } else {
+                                        "Neutral"
+                                    }
+                                } else if p.detected {
                                     "Detected"
                                 } else {
                                     "Below threshold"
                                 },
+                                if learned { "command" } else { "peak" },
                                 p.value,
                                 p.velocity
                             ),
@@ -281,7 +299,7 @@ impl Graphs {
                     true,
                     count,
                 );
-                if double {
+                if double && !learned {
                     if let Some(p) = self.time[COMBINED][0].back() {
                         ui.label(format!("Combined velocity {:+.2} rad/s", p.value));
                     }

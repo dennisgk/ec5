@@ -1,0 +1,1134 @@
+{
+  "folds": [
+    {
+      "method": "rich_lda",
+      "held_out": "5f684590",
+      "config": {
+        "family": "rich_lda",
+        "window": 128,
+        "filtering": "20_450_notches",
+        "strength": 0.5
+      },
+      "confidence": 0.65,
+      "smoothing_s": 0.1,
+      "training_converged": true,
+      "all": {
+        "frames": 5076,
+        "accuracy": 0.708628841607565,
+        "balanced_accuracy": 0.705765927631798,
+        "extension_recall": 0.6084977238239757,
+        "rest_recall": 0.7260061919504643,
+        "flexion_recall": 0.782793867120954,
+        "active_direction_recall": 0.6956457954724649,
+        "wrong_direction_active": 0.08426966292134831,
+        "neutral_when_active": 0.22512038523274477,
+        "false_motion_at_rest": 0.2739938080495356,
+        "magnitude_mae": 0.20952223448542834,
+        "active_magnitude_mae": 0.29852308163246144,
+        "objective": 0.6225320249636934,
+        "confusion": [
+          [
+            802,
+            403,
+            113
+          ],
+          [
+            433,
+            1876,
+            275
+          ],
+          [
+            97,
+            158,
+            919
+          ]
+        ]
+      },
+      "stable": {
+        "frames": 2496,
+        "accuracy": 0.8293269230769231,
+        "balanced_accuracy": 0.8283959026871751,
+        "extension_recall": 0.7540983606557377,
+        "rest_recall": 0.8362175525339925,
+        "flexion_recall": 0.8948717948717949,
+        "active_direction_recall": 0.8244850777637662,
+        "wrong_direction_active": 0.0387243735763098,
+        "neutral_when_active": 0.14464692482915717,
+        "false_motion_at_rest": 0.16378244746600742,
+        "magnitude_mae": 0.13322080737074843,
+        "active_magnitude_mae": 0.2400579407545828,
+        "objective": 0.784466348779119,
+        "confusion": [
+          [
+            368,
+            95,
+            25
+          ],
+          [
+            186,
+            1353,
+            79
+          ],
+          [
+            9,
+            32,
+            349
+          ]
+        ]
+      },
+      "selected_features": [
+        "emg0_log_rms",
+        "emg0_log_mav",
+        "emg0_log_waveform_length",
+        "emg0_zero_crossings",
+        "emg0_slope_changes",
+        "log_rms_ratio",
+        "emg0_log_power_20_45",
+        "emg0_log_power_75_110",
+        "emg0_log_power_130_180",
+        "emg0_log_power_200_300",
+        "emg0_log_power_300_440",
+        "emg1_log_power_20_45",
+        "log_power_ratio_130_180",
+        "emg0_log_rms_change_0.5s",
+        "emg0_log_rms_change_1.0s",
+        "emg0_log_band_75_110_change_0.5s",
+        "emg0_log_band_200_300_change_0.5s",
+        "emg0_log_band_300_440_change_0.5s",
+        "emg0_log_band_fraction_20_45",
+        "emg0_log_band_fraction_200_300",
+        "emg0_log_band_fraction_300_440",
+        "emg1_log_band_fraction_20_45",
+        "emg1_log_band_fraction_130_180",
+        "emg1_log_band_fraction_300_440"
+      ]
+    },
+    {
+      "method": "rich_lda",
+      "held_out": "c049d6bf",
+      "config": {
+        "family": "rich_lda",
+        "window": 128,
+        "filtering": "80_450_notches",
+        "strength": 0.1
+      },
+      "confidence": 0.65,
+      "smoothing_s": 0.0,
+      "training_converged": true,
+      "all": {
+        "frames": 5632,
+        "accuracy": 0.7219460227272727,
+        "balanced_accuracy": 0.7278188349394528,
+        "extension_recall": 0.6759259259259259,
+        "rest_recall": 0.7101200686106347,
+        "flexion_recall": 0.7974105102817974,
+        "active_direction_recall": 0.7366682181038617,
+        "wrong_direction_active": 0.047110783952889215,
+        "neutral_when_active": 0.21825542878174456,
+        "false_motion_at_rest": 0.28987993138936535,
+        "magnitude_mae": 0.18801875701724702,
+        "active_magnitude_mae": 0.25782082240421234,
+        "objective": 0.6607814532546034,
+        "confusion": [
+          [
+            949,
+            388,
+            67
+          ],
+          [
+            482,
+            2070,
+            363
+          ],
+          [
+            61,
+            205,
+            1047
+          ]
+        ]
+      },
+      "stable": {
+        "frames": 2772,
+        "accuracy": 0.8243145743145743,
+        "balanced_accuracy": 0.8173425928682171,
+        "extension_recall": 0.7451327433628319,
+        "rest_recall": 0.8375072801397787,
+        "flexion_recall": 0.8693877551020408,
+        "active_direction_recall": 0.8072602492324363,
+        "wrong_direction_active": 0.01800947867298578,
+        "neutral_when_active": 0.1791469194312796,
+        "false_motion_at_rest": 0.16249271986022132,
+        "magnitude_mae": 0.1191016102833326,
+        "active_magnitude_mae": 0.2036217025563091,
+        "objective": 0.783963945552691,
+        "confusion": [
+          [
+            421,
+            127,
+            17
+          ],
+          [
+            216,
+            1438,
+            63
+          ],
+          [
+            2,
+            62,
+            426
+          ]
+        ]
+      },
+      "selected_features": [
+        "emg0_log_rms",
+        "emg0_log_mav",
+        "emg0_log_waveform_length",
+        "emg0_zero_crossings",
+        "emg0_slope_changes",
+        "log_rms_ratio",
+        "emg0_log_power_20_45",
+        "emg0_log_power_75_110",
+        "emg0_log_power_130_180",
+        "emg0_log_power_200_300",
+        "emg1_log_power_20_45",
+        "emg1_log_power_75_110",
+        "log_power_ratio_130_180",
+        "emg0_log_rms_change_0.5s",
+        "emg0_log_rms_change_1.0s",
+        "emg0_log_band_75_110_change_0.5s",
+        "emg0_log_band_130_180_change_0.5s",
+        "emg0_log_band_200_300_change_0.5s",
+        "emg0_log_band_300_440_change_0.5s",
+        "emg0_log_band_fraction_20_45",
+        "emg0_log_band_fraction_200_300",
+        "emg0_log_band_fraction_300_440",
+        "emg1_log_band_fraction_75_110",
+        "emg1_log_band_fraction_300_440"
+      ]
+    },
+    {
+      "method": "rich_lda",
+      "held_out": "c203e3ce",
+      "config": {
+        "family": "rich_lda",
+        "window": 128,
+        "filtering": "20_450_notches",
+        "strength": 0.1
+      },
+      "confidence": 0.5,
+      "smoothing_s": 0.1,
+      "training_converged": true,
+      "all": {
+        "frames": 5510,
+        "accuracy": 0.7101633393829401,
+        "balanced_accuracy": 0.7022667333144534,
+        "extension_recall": 0.620583717357911,
+        "rest_recall": 0.7306791569086651,
+        "flexion_recall": 0.7555373256767842,
+        "active_direction_recall": 0.6880605215173476,
+        "wrong_direction_active": 0.18722729075763586,
+        "neutral_when_active": 0.1269337564458548,
+        "false_motion_at_rest": 0.2693208430913349,
+        "magnitude_mae": 0.1983069872521081,
+        "active_magnitude_mae": 0.32610774962159483,
+        "objective": 0.5682549614719353,
+        "confusion": [
+          [
+            808,
+            244,
+            250
+          ],
+          [
+            503,
+            2184,
+            302
+          ],
+          [
+            222,
+            76,
+            921
+          ]
+        ]
+      },
+      "stable": {
+        "frames": 2779,
+        "accuracy": 0.825836631881972,
+        "balanced_accuracy": 0.7647210749879393,
+        "extension_recall": 0.6666666666666666,
+        "rest_recall": 0.8722334004024145,
+        "flexion_recall": 0.7552631578947369,
+        "active_direction_recall": 0.7109649122807018,
+        "wrong_direction_active": 0.18078381795195955,
+        "neutral_when_active": 0.10998735777496839,
+        "false_motion_at_rest": 0.12776659959758552,
+        "magnitude_mae": 0.10428143486066879,
+        "active_magnitude_mae": 0.26961308371302717,
+        "objective": 0.6551641760723217,
+        "confusion": [
+          [
+            274,
+            71,
+            66
+          ],
+          [
+            203,
+            1734,
+            51
+          ],
+          [
+            77,
+            16,
+            287
+          ]
+        ]
+      },
+      "selected_features": [
+        "emg0_log_rms",
+        "emg0_log_mav",
+        "emg0_log_waveform_length",
+        "emg0_zero_crossings",
+        "emg0_slope_changes",
+        "log_rms_ratio",
+        "emg0_log_power_20_45",
+        "emg0_log_power_75_110",
+        "emg0_log_power_130_180",
+        "emg0_log_power_200_300",
+        "emg1_log_power_20_45",
+        "log_power_ratio_130_180",
+        "emg0_log_rms_change_0.5s",
+        "emg0_log_rms_change_1.0s",
+        "emg0_log_band_200_300_change_0.25s",
+        "emg0_log_band_300_440_change_0.25s",
+        "emg0_log_band_75_110_change_0.5s",
+        "emg0_log_band_130_180_change_0.5s",
+        "emg0_log_band_200_300_change_0.5s",
+        "emg0_log_band_300_440_change_0.5s",
+        "emg0_log_band_fraction_200_300",
+        "emg0_log_band_fraction_300_440",
+        "emg1_log_band_fraction_130_180",
+        "emg1_log_band_fraction_300_440"
+      ]
+    },
+    {
+      "method": "rich_mlp8",
+      "held_out": "5f684590",
+      "config": {
+        "family": "rich_mlp8",
+        "window": 128,
+        "filtering": "20_450_notches",
+        "strength": 10.0
+      },
+      "confidence": 0.5,
+      "smoothing_s": 0.1,
+      "training_converged": true,
+      "all": {
+        "frames": 5076,
+        "accuracy": 0.7519700551615445,
+        "balanced_accuracy": 0.7495425475894288,
+        "extension_recall": 0.6790591805766313,
+        "rest_recall": 0.7654798761609907,
+        "flexion_recall": 0.8040885860306644,
+        "active_direction_recall": 0.7415738833036478,
+        "wrong_direction_active": 0.08788121990369181,
+        "neutral_when_active": 0.17415730337078653,
+        "false_motion_at_rest": 0.23452012383900928,
+        "magnitude_mae": 0.1815144509407776,
+        "active_magnitude_mae": 0.27072980185305917,
+        "objective": 0.6704239190617316,
+        "confusion": [
+          [
+            895,
+            322,
+            101
+          ],
+          [
+            336,
+            1978,
+            270
+          ],
+          [
+            118,
+            112,
+            944
+          ]
+        ]
+      },
+      "stable": {
+        "frames": 2496,
+        "accuracy": 0.8814102564102564,
+        "balanced_accuracy": 0.878570864450011,
+        "extension_recall": 0.8155737704918032,
+        "rest_recall": 0.8893695920889988,
+        "flexion_recall": 0.9307692307692308,
+        "active_direction_recall": 0.873171500630517,
+        "wrong_direction_active": 0.030751708428246014,
+        "neutral_when_active": 0.10250569476082004,
+        "false_motion_at_rest": 0.11063040791100123,
+        "magnitude_mae": 0.09585388365217974,
+        "active_magnitude_mae": 0.19648674995830773,
+        "objective": 0.8466004490492378,
+        "confusion": [
+          [
+            398,
+            83,
+            7
+          ],
+          [
+            112,
+            1439,
+            67
+          ],
+          [
+            20,
+            7,
+            363
+          ]
+        ]
+      },
+      "selected_features": [
+        "emg0_log_rms",
+        "emg0_log_mav",
+        "emg0_log_waveform_length",
+        "emg0_zero_crossings",
+        "emg0_slope_changes",
+        "log_rms_ratio",
+        "emg0_log_power_20_45",
+        "emg0_log_power_75_110",
+        "emg0_log_power_130_180",
+        "emg0_log_power_200_300",
+        "emg0_log_power_300_440",
+        "emg1_log_power_20_45",
+        "log_power_ratio_130_180",
+        "emg0_log_rms_change_0.5s",
+        "emg0_log_rms_change_1.0s",
+        "emg0_log_band_75_110_change_0.5s",
+        "emg0_log_band_200_300_change_0.5s",
+        "emg0_log_band_300_440_change_0.5s",
+        "emg0_log_band_fraction_20_45",
+        "emg0_log_band_fraction_200_300",
+        "emg0_log_band_fraction_300_440",
+        "emg1_log_band_fraction_20_45",
+        "emg1_log_band_fraction_130_180",
+        "emg1_log_band_fraction_300_440"
+      ]
+    },
+    {
+      "method": "rich_mlp8",
+      "held_out": "c049d6bf",
+      "config": {
+        "family": "rich_mlp8",
+        "window": 128,
+        "filtering": "40_250_notches",
+        "strength": 10.0
+      },
+      "confidence": 0.5,
+      "smoothing_s": 0.1,
+      "training_converged": true,
+      "all": {
+        "frames": 5632,
+        "accuracy": 0.7398792613636364,
+        "balanced_accuracy": 0.7560980513468215,
+        "extension_recall": 0.7549857549857549,
+        "rest_recall": 0.6991423670668954,
+        "flexion_recall": 0.8141660319878141,
+        "active_direction_recall": 0.7845758934867846,
+        "wrong_direction_active": 0.06624953993375046,
+        "neutral_when_active": 0.15016562384983437,
+        "false_motion_at_rest": 0.30085763293310464,
+        "magnitude_mae": 0.1824576792056979,
+        "active_magnitude_mae": 0.24859600833684536,
+        "objective": 0.6778446364399806,
+        "confusion": [
+          [
+            1060,
+            244,
+            100
+          ],
+          [
+            508,
+            2038,
+            369
+          ],
+          [
+            80,
+            164,
+            1069
+          ]
+        ]
+      },
+      "stable": {
+        "frames": 2772,
+        "accuracy": 0.8593073593073594,
+        "balanced_accuracy": 0.870563190666611,
+        "extension_recall": 0.8619469026548673,
+        "rest_recall": 0.8456610366919045,
+        "flexion_recall": 0.9040816326530612,
+        "active_direction_recall": 0.8830142676539643,
+        "wrong_direction_active": 0.031279620853080566,
+        "neutral_when_active": 0.08720379146919431,
+        "false_motion_at_rest": 0.15433896330809552,
+        "magnitude_mae": 0.11040778232608325,
+        "active_magnitude_mae": 0.19405085452560156,
+        "objective": 0.8317725357438565,
+        "confusion": [
+          [
+            487,
+            48,
+            30
+          ],
+          [
+            199,
+            1452,
+            66
+          ],
+          [
+            3,
+            44,
+            443
+          ]
+        ]
+      },
+      "selected_features": [
+        "emg0_log_rms",
+        "emg0_log_mav",
+        "emg0_log_waveform_length",
+        "emg0_slope_changes",
+        "log_rms_ratio",
+        "emg0_log_power_20_45",
+        "emg0_log_power_75_110",
+        "emg0_log_power_130_180",
+        "emg0_log_power_200_300",
+        "emg0_log_power_300_440",
+        "emg1_log_power_20_45",
+        "emg1_log_power_75_110",
+        "log_power_ratio_130_180",
+        "emg0_log_rms_change_0.5s",
+        "emg0_log_rms_change_1.0s",
+        "emg0_log_band_75_110_change_0.5s",
+        "emg0_log_band_130_180_change_0.5s",
+        "emg0_log_band_200_300_change_0.5s",
+        "emg0_log_band_300_440_change_0.5s",
+        "emg0_log_band_fraction_20_45",
+        "emg0_log_band_fraction_200_300",
+        "emg0_log_band_fraction_300_440",
+        "emg1_log_band_fraction_130_180",
+        "emg1_log_band_fraction_300_440"
+      ]
+    },
+    {
+      "method": "rich_mlp8",
+      "held_out": "c203e3ce",
+      "config": {
+        "family": "rich_mlp8",
+        "window": 128,
+        "filtering": "80_450_notches",
+        "strength": 10.0
+      },
+      "confidence": 0.5,
+      "smoothing_s": 0.0,
+      "training_converged": true,
+      "all": {
+        "frames": 5510,
+        "accuracy": 0.7421052631578947,
+        "balanced_accuracy": 0.7239548053724056,
+        "extension_recall": 0.6582181259600615,
+        "rest_recall": 0.7835396453663432,
+        "flexion_recall": 0.7301066447908121,
+        "active_direction_recall": 0.6941623853754368,
+        "wrong_direction_active": 0.1610472034906783,
+        "neutral_when_active": 0.14597381991273303,
+        "false_motion_at_rest": 0.21646035463365673,
+        "magnitude_mae": 0.17891552947848663,
+        "active_magnitude_mae": 0.30679321134268844,
+        "objective": 0.610962150432018,
+        "confusion": [
+          [
+            857,
+            256,
+            189
+          ],
+          [
+            441,
+            2342,
+            206
+          ],
+          [
+            217,
+            112,
+            890
+          ]
+        ]
+      },
+      "stable": {
+        "frames": 2779,
+        "accuracy": 0.8481468154012235,
+        "balanced_accuracy": 0.7827047442807697,
+        "extension_recall": 0.7007299270072993,
+        "rest_recall": 0.89738430583501,
+        "flexion_recall": 0.75,
+        "active_direction_recall": 0.7253649635036497,
+        "wrong_direction_active": 0.1529709228824273,
+        "neutral_when_active": 0.12262958280657396,
+        "false_motion_at_rest": 0.10261569416498995,
+        "magnitude_mae": 0.09505148226114277,
+        "active_magnitude_mae": 0.2591477209685633,
+        "objective": 0.6908269287148077,
+        "confusion": [
+          [
+            288,
+            73,
+            50
+          ],
+          [
+            174,
+            1784,
+            30
+          ],
+          [
+            71,
+            24,
+            285
+          ]
+        ]
+      },
+      "selected_features": [
+        "emg0_log_rms",
+        "emg0_log_mav",
+        "emg0_log_waveform_length",
+        "emg0_zero_crossings",
+        "emg0_slope_changes",
+        "log_rms_ratio",
+        "emg0_log_power_20_45",
+        "emg0_log_power_75_110",
+        "emg0_log_power_130_180",
+        "emg0_log_power_200_300",
+        "emg1_log_power_20_45",
+        "emg0_log_rms_change_0.25s",
+        "emg0_log_rms_change_0.5s",
+        "emg0_log_rms_change_1.0s",
+        "emg0_log_band_300_440_change_0.25s",
+        "emg0_log_band_75_110_change_0.5s",
+        "emg0_log_band_130_180_change_0.5s",
+        "emg0_log_band_200_300_change_0.5s",
+        "emg0_log_band_300_440_change_0.5s",
+        "emg0_log_band_fraction_20_45",
+        "emg0_log_band_fraction_200_300",
+        "emg0_log_band_fraction_300_440",
+        "emg1_log_band_fraction_75_110",
+        "emg1_log_band_fraction_300_440"
+      ]
+    },
+    {
+      "method": "small_boosted_trees",
+      "held_out": "5f684590",
+      "config": {
+        "family": "small_boosted_trees",
+        "window": 128,
+        "filtering": "20_450_notches",
+        "strength": 48.0
+      },
+      "confidence": 0.5,
+      "smoothing_s": 0.0,
+      "training_converged": true,
+      "all": {
+        "frames": 5076,
+        "accuracy": 0.7366036249014972,
+        "balanced_accuracy": 0.7353299231450231,
+        "extension_recall": 0.6479514415781487,
+        "rest_recall": 0.7488390092879257,
+        "flexion_recall": 0.8091993185689949,
+        "active_direction_recall": 0.7285753800735717,
+        "wrong_direction_active": 0.09149277688603531,
+        "neutral_when_active": 0.18459069020866772,
+        "false_motion_at_rest": 0.2511609907120743,
+        "magnitude_mae": 0.18271751068863126,
+        "active_magnitude_mae": 0.27024734931379435,
+        "objective": 0.6519093860951942,
+        "confusion": [
+          [
+            854,
+            352,
+            112
+          ],
+          [
+            388,
+            1935,
+            261
+          ],
+          [
+            116,
+            108,
+            950
+          ]
+        ]
+      },
+      "stable": {
+        "frames": 2496,
+        "accuracy": 0.842948717948718,
+        "balanced_accuracy": 0.8480509870999039,
+        "extension_recall": 0.7889344262295082,
+        "rest_recall": 0.842398022249691,
+        "flexion_recall": 0.9128205128205128,
+        "active_direction_recall": 0.8508774695250105,
+        "wrong_direction_active": 0.030751708428246014,
+        "neutral_when_active": 0.1252847380410023,
+        "false_motion_at_rest": 0.157601977750309,
+        "magnitude_mae": 0.10812595655179859,
+        "active_magnitude_mae": 0.195583745863615,
+        "objective": 0.8090348362232346,
+        "confusion": [
+          [
+            385,
+            91,
+            12
+          ],
+          [
+            173,
+            1363,
+            82
+          ],
+          [
+            15,
+            19,
+            356
+          ]
+        ]
+      },
+      "selected_features": [
+        "emg0_log_rms",
+        "emg0_log_mav",
+        "emg0_log_waveform_length",
+        "emg0_zero_crossings",
+        "emg0_slope_changes",
+        "log_rms_ratio",
+        "emg0_log_power_20_45",
+        "emg0_log_power_75_110",
+        "emg0_log_power_130_180",
+        "emg0_log_power_200_300",
+        "emg0_log_power_300_440",
+        "emg1_log_power_20_45",
+        "log_power_ratio_130_180",
+        "emg0_log_rms_change_0.5s",
+        "emg0_log_rms_change_1.0s",
+        "emg0_log_band_75_110_change_0.5s",
+        "emg0_log_band_200_300_change_0.5s",
+        "emg0_log_band_300_440_change_0.5s",
+        "emg0_log_band_fraction_20_45",
+        "emg0_log_band_fraction_200_300",
+        "emg0_log_band_fraction_300_440",
+        "emg1_log_band_fraction_20_45",
+        "emg1_log_band_fraction_130_180",
+        "emg1_log_band_fraction_300_440"
+      ]
+    },
+    {
+      "method": "small_boosted_trees",
+      "held_out": "c049d6bf",
+      "config": {
+        "family": "small_boosted_trees",
+        "window": 128,
+        "filtering": "80_450_notches",
+        "strength": 24.0
+      },
+      "confidence": 0.5,
+      "smoothing_s": 0.0,
+      "training_converged": true,
+      "all": {
+        "frames": 5632,
+        "accuracy": 0.7105823863636364,
+        "balanced_accuracy": 0.7129912870338799,
+        "extension_recall": 0.6688034188034188,
+        "rest_recall": 0.707032590051458,
+        "flexion_recall": 0.7631378522467631,
+        "active_direction_recall": 0.715970635525091,
+        "wrong_direction_active": 0.05152741994847258,
+        "neutral_when_active": 0.2340817077659183,
+        "false_motion_at_rest": 0.29296740994854203,
+        "magnitude_mae": 0.1883987361941551,
+        "active_magnitude_mae": 0.26803284029550295,
+        "objective": 0.6432824655673623,
+        "confusion": [
+          [
+            939,
+            371,
+            94
+          ],
+          [
+            489,
+            2061,
+            365
+          ],
+          [
+            46,
+            265,
+            1002
+          ]
+        ]
+      },
+      "stable": {
+        "frames": 2772,
+        "accuracy": 0.8091630591630592,
+        "balanced_accuracy": 0.7871185765114772,
+        "extension_recall": 0.720353982300885,
+        "rest_recall": 0.8410017472335469,
+        "flexion_recall": 0.8,
+        "active_direction_recall": 0.7601769911504426,
+        "wrong_direction_active": 0.04075829383886256,
+        "neutral_when_active": 0.2018957345971564,
+        "false_motion_at_rest": 0.15899825276645313,
+        "magnitude_mae": 0.12958461105545416,
+        "active_magnitude_mae": 0.24610693867193725,
+        "objective": 0.742889691677078,
+        "confusion": [
+          [
+            407,
+            117,
+            41
+          ],
+          [
+            215,
+            1444,
+            58
+          ],
+          [
+            2,
+            96,
+            392
+          ]
+        ]
+      },
+      "selected_features": [
+        "emg0_log_rms",
+        "emg0_log_mav",
+        "emg0_log_waveform_length",
+        "emg0_zero_crossings",
+        "emg0_slope_changes",
+        "log_rms_ratio",
+        "emg0_log_power_20_45",
+        "emg0_log_power_75_110",
+        "emg0_log_power_130_180",
+        "emg0_log_power_200_300",
+        "emg1_log_power_20_45",
+        "emg1_log_power_75_110",
+        "log_power_ratio_130_180",
+        "emg0_log_rms_change_0.5s",
+        "emg0_log_rms_change_1.0s",
+        "emg0_log_band_75_110_change_0.5s",
+        "emg0_log_band_130_180_change_0.5s",
+        "emg0_log_band_200_300_change_0.5s",
+        "emg0_log_band_300_440_change_0.5s",
+        "emg0_log_band_fraction_20_45",
+        "emg0_log_band_fraction_200_300",
+        "emg0_log_band_fraction_300_440",
+        "emg1_log_band_fraction_75_110",
+        "emg1_log_band_fraction_300_440"
+      ]
+    },
+    {
+      "method": "small_boosted_trees",
+      "held_out": "c203e3ce",
+      "config": {
+        "family": "small_boosted_trees",
+        "window": 128,
+        "filtering": "80_450_notches",
+        "strength": 48.0
+      },
+      "confidence": 0.65,
+      "smoothing_s": 0.0,
+      "training_converged": true,
+      "all": {
+        "frames": 5510,
+        "accuracy": 0.7468239564428312,
+        "balanced_accuracy": 0.7018518426869728,
+        "extension_recall": 0.5683563748079877,
+        "rest_recall": 0.8481097356975578,
+        "flexion_recall": 0.6890894175553732,
+        "active_direction_recall": 0.6287228961816804,
+        "wrong_direction_active": 0.13566045220150733,
+        "neutral_when_active": 0.2376041253470845,
+        "false_motion_at_rest": 0.1518902643024423,
+        "magnitude_mae": 0.17020508672194384,
+        "active_magnitude_mae": 0.30975967035218227,
+        "objective": 0.6112380769408527,
+        "confusion": [
+          [
+            740,
+            392,
+            170
+          ],
+          [
+            286,
+            2535,
+            168
+          ],
+          [
+            172,
+            207,
+            840
+          ]
+        ]
+      },
+      "stable": {
+        "frames": 2779,
+        "accuracy": 0.8589420654911839,
+        "balanced_accuracy": 0.740979676668454,
+        "extension_recall": 0.5936739659367397,
+        "rest_recall": 0.9476861167002012,
+        "flexion_recall": 0.6815789473684211,
+        "active_direction_recall": 0.6376264566525804,
+        "wrong_direction_active": 0.11757269279393173,
+        "neutral_when_active": 0.24652338811630847,
+        "false_motion_at_rest": 0.052313883299798795,
+        "magnitude_mae": 0.08601400164932398,
+        "active_magnitude_mae": 0.261607983887326,
+        "objective": 0.6743462477765183,
+        "confusion": [
+          [
+            244,
+            128,
+            39
+          ],
+          [
+            93,
+            1884,
+            11
+          ],
+          [
+            54,
+            67,
+            259
+          ]
+        ]
+      },
+      "selected_features": [
+        "emg0_log_rms",
+        "emg0_log_mav",
+        "emg0_log_waveform_length",
+        "emg0_zero_crossings",
+        "emg0_slope_changes",
+        "log_rms_ratio",
+        "emg0_log_power_20_45",
+        "emg0_log_power_75_110",
+        "emg0_log_power_130_180",
+        "emg0_log_power_200_300",
+        "emg1_log_power_20_45",
+        "emg0_log_rms_change_0.25s",
+        "emg0_log_rms_change_0.5s",
+        "emg0_log_rms_change_1.0s",
+        "emg0_log_band_300_440_change_0.25s",
+        "emg0_log_band_75_110_change_0.5s",
+        "emg0_log_band_130_180_change_0.5s",
+        "emg0_log_band_200_300_change_0.5s",
+        "emg0_log_band_300_440_change_0.5s",
+        "emg0_log_band_fraction_20_45",
+        "emg0_log_band_fraction_200_300",
+        "emg0_log_band_fraction_300_440",
+        "emg1_log_band_fraction_75_110",
+        "emg1_log_band_fraction_300_440"
+      ]
+    }
+  ],
+  "pooled": [
+    {
+      "method": "rich_lda",
+      "all": {
+        "frames": 16218,
+        "accuracy": 0.713774818103342,
+        "balanced_accuracy": 0.7123791502529263,
+        "extension_recall": 0.635934393638171,
+        "rest_recall": 0.722196041470311,
+        "flexion_recall": 0.7790070156502968,
+        "active_direction_recall": 0.7074707046442339,
+        "wrong_direction_active": 0.10478654592496765,
+        "neutral_when_active": 0.1906856403622251,
+        "false_motion_at_rest": 0.277803958529689,
+        "magnitude_mae": 0.1982444198747247,
+        "active_magnitude_mae": 0.29321297939151086,
+        "objective": 0.6183152835109891,
+        "confusion": [
+          [
+            2559,
+            1035,
+            430
+          ],
+          [
+            1418,
+            6130,
+            940
+          ],
+          [
+            380,
+            439,
+            2887
+          ]
+        ]
+      },
+      "stable": {
+        "frames": 8047,
+        "accuracy": 0.8263949297874984,
+        "balanced_accuracy": 0.8063448592753065,
+        "extension_recall": 0.7260928961748634,
+        "rest_recall": 0.8500845387939132,
+        "flexion_recall": 0.8428571428571429,
+        "active_direction_recall": 0.7844750195160031,
+        "wrong_direction_active": 0.07195301027900147,
+        "neutral_when_active": 0.14794419970631426,
+        "false_motion_at_rest": 0.1499154612060868,
+        "magnitude_mae": 0.1183629807854585,
+        "active_magnitude_mae": 0.2345285306154311,
+        "objective": 0.7478810349548927,
+        "confusion": [
+          [
+            1063,
+            293,
+            108
+          ],
+          [
+            605,
+            4525,
+            193
+          ],
+          [
+            88,
+            110,
+            1062
+          ]
+        ]
+      }
+    },
+    {
+      "method": "rich_mlp8",
+      "all": {
+        "frames": 16218,
+        "accuracy": 0.7444197804908127,
+        "balanced_accuracy": 0.7437296629662423,
+        "extension_recall": 0.6988071570576541,
+        "rest_recall": 0.7490574929311969,
+        "flexion_recall": 0.7833243389098759,
+        "active_direction_recall": 0.741065747983765,
+        "wrong_direction_active": 0.10413971539456662,
+        "neutral_when_active": 0.15653298835705046,
+        "false_motion_at_rest": 0.250942507068803,
+        "magnitude_mae": 0.18095903130400415,
+        "active_magnitude_mae": 0.27471147563569853,
+        "objective": 0.6540184292086385,
+        "confusion": [
+          [
+            2812,
+            822,
+            390
+          ],
+          [
+            1285,
+            6358,
+            845
+          ],
+          [
+            415,
+            388,
+            2903
+          ]
+        ]
+      },
+      "stable": {
+        "frames": 8047,
+        "accuracy": 0.8623089350068348,
+        "balanced_accuracy": 0.8484555536115731,
+        "extension_recall": 0.8012295081967213,
+        "rest_recall": 0.8782641367649822,
+        "flexion_recall": 0.8658730158730159,
+        "active_direction_recall": 0.8335512620348686,
+        "wrong_direction_active": 0.06644640234948605,
+        "neutral_when_active": 0.10242290748898679,
+        "false_motion_at_rest": 0.12173586323501785,
+        "magnitude_mae": 0.10059024921181302,
+        "active_magnitude_mae": 0.21373893732527074,
+        "objective": 0.7969719729515774,
+        "confusion": [
+          [
+            1173,
+            204,
+            87
+          ],
+          [
+            485,
+            4675,
+            163
+          ],
+          [
+            94,
+            75,
+            1091
+          ]
+        ]
+      }
+    },
+    {
+      "method": "small_boosted_trees",
+      "all": {
+        "frames": 16218,
+        "accuracy": 0.731039585645579,
+        "balanced_accuracy": 0.7174284260414686,
+        "extension_recall": 0.6294731610337972,
+        "rest_recall": 0.7694392082940622,
+        "flexion_recall": 0.7533729087965462,
+        "active_direction_recall": 0.6914230349151718,
+        "wrong_direction_active": 0.09184993531694696,
+        "neutral_when_active": 0.21927554980595085,
+        "false_motion_at_rest": 0.2305607917059378,
+        "magnitude_mae": 0.18043937565290938,
+        "active_magnitude_mae": 0.2823552070544254,
+        "objective": 0.6369193396271045,
+        "confusion": [
+          [
+            2533,
+            1115,
+            376
+          ],
+          [
+            1163,
+            6531,
+            794
+          ],
+          [
+            334,
+            580,
+            2792
+          ]
+        ]
+      },
+      "stable": {
+        "frames": 8047,
+        "accuracy": 0.8368336025848142,
+        "balanced_accuracy": 0.7960421943263185,
+        "extension_recall": 0.7076502732240437,
+        "rest_recall": 0.8812699605485629,
+        "flexion_recall": 0.7992063492063493,
+        "active_direction_recall": 0.7534283112151965,
+        "wrong_direction_active": 0.05983847283406755,
+        "neutral_when_active": 0.19016152716593246,
+        "false_motion_at_rest": 0.11873003945143716,
+        "magnitude_mae": 0.10788167515626686,
+        "active_magnitude_mae": 0.23432351851028732,
+        "objective": 0.7483134519915692,
+        "confusion": [
+          [
+            1036,
+            336,
+            92
+          ],
+          [
+            481,
+            4691,
+            151
+          ],
+          [
+            71,
+            182,
+            1007
+          ]
+        ]
+      }
+    }
+  ]
+}

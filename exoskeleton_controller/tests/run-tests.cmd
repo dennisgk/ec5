@@ -8,6 +8,10 @@ cl /nologo /TC /std:c11 /W4 /WX /I main main\signal_processing.c tests\signal_pr
 if errorlevel 1 exit /b 1
 build\signal_processing_test.exe
 if errorlevel 1 exit /b 1
+cl /nologo /TC /std:c11 /W4 /WX /D_CRT_SECURE_NO_WARNINGS /I main main\learned_detector.c main\learned_models.c tests\learned_detector_test.c /Fo:build\ /Fe:build\learned_detector_test.exe
+if errorlevel 1 exit /b 1
+build\learned_detector_test.exe
+if errorlevel 1 exit /b 1
 cl /nologo /TC /std:c11 /W4 /WX /I main tests\capture_shared_test.c /Fo:build\capture_shared_test.obj /Fe:build\capture_shared_test.exe
 if errorlevel 1 exit /b 1
 build\capture_shared_test.exe

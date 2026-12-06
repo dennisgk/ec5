@@ -52,6 +52,7 @@ struct App {
     active_profile: Option<profile::Summary>,
     active_lookup: Option<(u8, u32)>,
     catalog_requested: bool,
+    detector_timing: String,
 }
 impl App {
     fn new(context: &eframe::CreationContext<'_>) -> Self {
@@ -117,6 +118,7 @@ impl App {
             active_profile: None,
             active_lookup: None,
             catalog_requested: false,
+            detector_timing: String::new(),
         }
     }
     fn send(&mut self, work: ble::Work) {
@@ -255,6 +257,7 @@ impl App {
                         self.signal_slot = self.draft_slot;
                     }
                 }
+                ble::Event::DetectorTiming(timing) => self.detector_timing = timing,
                 ble::Event::RecordingStarted(epoch, started, id) => {
                     self.record.begin(epoch, started, id);
                 }

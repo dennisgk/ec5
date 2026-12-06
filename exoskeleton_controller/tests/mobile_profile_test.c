@@ -56,6 +56,28 @@ int main(int argc, char **argv)
 {
     assert(argc == 2);
     test_combined_velocity();
+    uint8_t learned[MOBILE_PROFILE_BYTES];
+    size_t learned_size = fixture("tests/mobile_profile_learned_vector.txt", learned);
+    for (unsigned kind = 1; kind <= 3; ++kind) {
+        learned[0] = (uint8_t)(3 + kind);
+        mobile_profile_settings decoded;
+        assert(mobile_profile_decode(learned, learned_size, &decoded));
+        assert(decoded.emg.detector_type == kind && decoded.emg.board_mask == 3);
+        assert(decoded.emg.flexion_maximum == 30 && decoded.emg.extension_minimum == -20);
+        assert(decoded.maximum_angle == 120 && decoded.resend_ms == 1000);
+        for (unsigned b = 0; b < 2; ++b) {
+            assert(decoded.emg.boards[b].hardware.ina_gain == 16);
+            assert(decoded.emg.boards[b].hardware.adc_gain == 1);
+            assert(decoded.emg.boards[b].hardware.high_pass == 200);
+            assert(decoded.emg.boards[b].hardware.low_pass == 4500);
+        }
+        assert(!mobile_profile_decode(learned, learned_size - 1, &decoded));
+        learned[11] = 20;
+        learned[12] = 0; // Positive extension cap must be rejected, not flipped.
+        assert(!mobile_profile_decode(learned, learned_size, &decoded));
+        learned[11] = 0xec;
+        learned[12] = 0xff;
+    }
     uint8_t data[MOBILE_PROFILE_BYTES];
     size_t size = fixture("tests/mobile_profile_vector.txt", data);
     mobile_profile_settings settings;

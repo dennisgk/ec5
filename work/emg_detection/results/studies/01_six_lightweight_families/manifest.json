@@ -1,0 +1,24 @@
+{
+  "study": "01_six_lightweight_families",
+  "evaluation": "evaluation.json",
+  "data": {
+    "5f684590.bin": "cd25ae278211f46aca5378bfca18c93151a04bc23f7ae2d01be9d92fbc5aea6b",
+    "c049d6bf.bin": "6ab3464364f02ccfa8c8f87dbe3abcc083ac35970433b4f10ee8060eded6a0f1",
+    "c203e3ce.bin": "930bb9feb3befbb1f2f0700ba73f4ec9dbb94d82ab8f99963ec2b84cdff46f2d"
+  },
+  "source_sha256": {
+    "archive_studies.py": "6379d29add5ae6cb86c934d4670a472a00dfa469b6289aeae348951a88d9a6b6",
+    "continuous.py": "c4d0c7364ceab78c6119dc70c1c59d83a08302bd0cdb28be69ab655c63d2abdc",
+    "detectors.py": "5ce282b5c1cf965e3fb031dd13a79098442d715b5dac90e1e4c6eaa0be40c16d",
+    "experiment.py": "0c38bcea068c5eed67e9c69fff60a013b1d7ded27bedc41178bc11ee561f4e23",
+    "explore.py": "fe17f49734d0d4873fa4eb942abe42a6eb02ed4058b747e3e6045ba32f509774",
+    "features.py": "cbdf5671e075f1fac868b67cc1951af5d450cb6c36a8eeedbe845fe609498e16",
+    "hierarchical.py": "812a4003add6373723adc918b3a0ece275c47cbbe14501817df57763864ef00a",
+    "portable.py": "c7b37f9dbb02fcf3e797f4df6b460fe379ae49fd6f8eb5f30e9af02134b3fd86",
+    "recordings.py": "a3fb3d5dc0bfe61be71a947a4cc8cfe36fb4c27763ea081325b30cd07c03ef22",
+    "refine.py": "3a24c9dcbfac013965785ecdea5c4f9593d04ad695e25007dfbbd9c32b5313be",
+    "report.py": "37e1bd14020fe23f7af3fe862870243da42e7577ea87fd6531cb4446b7e80f1a",
+    "requirements.txt": "0473177209e290026d06a91fb18d9a63f04b4ad3ecd9f165bfe87d18e4268130",
+    "test_pipeline.py": "5c3f803d272857246d382121416ef67c7159ada6fc5dd43046832f0cfa131ded"
+  }
+}

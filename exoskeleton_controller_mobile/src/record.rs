@@ -303,11 +303,11 @@ impl App {
             let chosen = self
                 .profiles
                 .iter()
-                .find(|p| p.slot == self.record.slot && p.double);
+                .find(|p| p.slot == self.record.slot && p.double && p.detector == 0);
             egui::ComboBox::from_id_salt("record_profile")
                 .selected_text(chosen.map_or("Select Double EMG profile", |p| p.name.as_str()))
                 .show_ui(ui, |ui| {
-                    for p in self.profiles.iter().filter(|p| p.double) {
+                    for p in self.profiles.iter().filter(|p| p.double && p.detector == 0) {
                         ui.selectable_value(&mut self.record.slot, p.slot, &p.name);
                     }
                 });
@@ -326,7 +326,7 @@ impl App {
             let profile = self
                 .profiles
                 .iter()
-                .find(|p| p.slot == self.record.slot && p.double)
+                .find(|p| p.slot == self.record.slot && p.double && p.detector == 0)
                 .cloned();
             if ui
                 .add_enabled(

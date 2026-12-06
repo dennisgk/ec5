@@ -11,6 +11,7 @@ pub struct Summary {
     pub revision: u32,
     pub name: String,
     pub double: bool,
+    pub detector: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -170,6 +171,9 @@ impl Input {
 pub struct Profile {
     pub name: String,
     pub double: bool,
+    pub detector: u8,
+    pub flexion_maximum: i16,
+    pub extension_minimum: i16,
     pub board: u8,
     pub inputs: [Input; 2],
     pub absolute_velocity_minimum: i16,
@@ -187,6 +191,9 @@ impl Default for Profile {
         Self {
             name: String::new(),
             double: false,
+            detector: 0,
+            flexion_maximum: 0,
+            extension_minimum: 0,
             board: 0,
             inputs: Default::default(),
             absolute_velocity_minimum: 5,
@@ -202,13 +209,37 @@ impl Default for Profile {
 }
 
 pub fn supports_version(version: u8) -> bool {
-    (1..=DOUBLE_VERSION).contains(&version)
+    (1..=6).contains(&version)
 }
 
 impl Profile {
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         let name = self.name.trim();
         validate_name(name)?;
+        if self.detector > 0 {
+            if self.detector > 3
+                || !self.double
+                || !(0..=500).contains(&self.flexion_maximum)
+                || !(-500..=0).contains(&self.extension_minimum)
+                || !self.maximum_angle.is_finite()
+                || self.maximum_angle <= 0.
+                || self.maximum_angle > 180.
+                || self.resend_ms < 100
+            {
+                return Err(
+                    "Check learned profile velocity limits, maximum angle, and resend interval"
+                        .into(),
+                );
+            }
+            let mut out = vec![3 + self.detector, name.len() as u8];
+            out.extend(name.as_bytes());
+            out.extend(self.flexion_maximum.to_le_bytes());
+            out.extend(self.extension_minimum.to_le_bytes());
+            out.extend(self.maximum_angle.to_le_bytes());
+            out.push(u8::from(self.resend_enabled));
+            out.extend(self.resend_ms.to_le_bytes());
+            return Ok(out);
+        }
         if self.board > 1 {
             return Err("Invalid EMG board".into());
         }
@@ -281,9 +312,23 @@ impl Profile {
             .to_owned();
         let mut profile = Self {
             name,
-            double: version == DOUBLE_VERSION,
+            double: version >= DOUBLE_VERSION,
             ..Self::default()
         };
+        if version >= 4 {
+            profile.detector = version - 3;
+            profile.flexion_maximum = data.word()? as i16;
+            profile.extension_minimum = data.word()? as i16;
+            profile.maximum_angle = data.float()?;
+            let enabled = data.byte()?;
+            profile.resend_enabled = enabled != 0;
+            profile.resend_ms = data.word()?;
+            if !data.0.is_empty() || enabled > 1 || profile.name.trim() != profile.name {
+                return Err("Invalid learned profile fields".into());
+            }
+            profile.encode()?;
+            return Ok(profile);
+        }
         if profile.double {
             profile.inputs = [Input::decode(&mut data)?, Input::decode(&mut data)?];
         } else {
@@ -379,12 +424,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn learned_profiles_match_c_and_keep_signed_caps() {
+        let mut bytes: Vec<_> =
+            include_str!("../../exoskeleton_controller/tests/mobile_profile_learned_vector.txt")
+                .split_whitespace()
+                .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+                .collect();
+        for kind in 1..=3 {
+            bytes[0] = 3 + kind;
+            let mut profile = Profile {
+                name: "Learned".into(),
+                double: true,
+                detector: kind,
+                flexion_maximum: 30,
+                extension_minimum: -20,
+                resend_enabled: true,
+                ..Profile::default()
+            };
+            assert_eq!(profile.encode().unwrap(), bytes);
+            assert_eq!(Profile::decode(&bytes).unwrap(), profile);
+            assert!(Profile::decode(&bytes[..bytes.len() - 1]).is_err());
+            profile.extension_minimum = 20;
+            assert!(profile.encode().is_err());
+            profile.extension_minimum = -20;
+            profile.flexion_maximum = -30;
+            assert!(profile.encode().is_err());
+        }
+    }
+
+    #[test]
     fn duplicate_names_avoid_collisions_and_fit_utf8_limit() {
         let source = "é".repeat(16);
         let first = duplicate_name(&source, &[]);
         assert!(first.ends_with(" Copy"));
         validate_name(&first).unwrap();
         let occupied = Summary {
+            detector: 0,
             double: false,
             slot: 2,
             revision: 1,

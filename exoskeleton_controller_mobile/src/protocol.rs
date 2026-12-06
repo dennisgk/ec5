@@ -132,6 +132,7 @@ pub fn command(operation: u8, id: u16, payload: &[u8]) -> Result<Vec<u8>, String
         16 => 13,
         17 => 4,
         18 => 9,
+        19 => 0,
         _ => return Err("Unknown BLE operation".into()),
     };
     if payload.len() != length {

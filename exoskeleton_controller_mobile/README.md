@@ -30,6 +30,11 @@ The firmware computes position control at 100 Hz; touch/mouse targets are
 coalesced at up to 20 Hz.
 
 In Config, save a named Single or Double EMG profile to the ESP32's SD card.
+Learned Double EMG LDA, Neural, and Trees types are also available. They use both
+boards with fixed trained preprocessing and signed flexion/extension velocity
+limits, with neutral detected onboard. See
+[learned profiles](../exoskeleton_controller/LEARNED_PROFILES.md) for settings,
+timing diagnostics, compatibility, and validation details.
 Double EMG uses both inputs with opposite velocity signs and shares its
 Advanced Settings. **Absolute Velocity Minimum** blocks small net velocities
 after the two signed velocities are added. In Auto,

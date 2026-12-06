@@ -59,202 +59,48 @@ impl App {
         ui.separator();
         ui.add_enabled_ui(!self.busy, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label("Movement type");
+                ui.label("Profile type");
+                let mut choice = if self.draft.detector != 0 {
+                    self.draft.detector + 1
+                } else {
+                    u8::from(self.draft.double)
+                };
+                let names = [
+                    "Single EMG Fourier",
+                    "Double EMG Fourier",
+                    "Double EMG Learned LDA",
+                    "Double EMG Learned Neural",
+                    "Double EMG Learned Trees",
+                ];
                 egui::ComboBox::from_id_salt("movement")
-                    .selected_text(if self.draft.double {
-                        "Double EMG (bidirectional)"
-                    } else {
-                        "Single EMG (unidirectional)"
-                    })
+                    .selected_text(names[choice as usize])
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.draft.double,
-                            false,
-                            "Single EMG (unidirectional)",
-                        );
-                        ui.selectable_value(
-                            &mut self.draft.double,
-                            true,
-                            "Double EMG (bidirectional)",
-                        );
+                        for (index, name) in names.iter().enumerate() {
+                            ui.selectable_value(&mut choice, index as u8, *name);
+                        }
                     });
+                self.draft.double = choice != 0;
+                self.draft.detector = choice.saturating_sub(1);
             });
-            let mut board = if self.draft.double {
-                self.edit_board
-            } else {
-                self.draft.board
-            };
-            ui.horizontal_wrapped(|ui| {
-                ui.label("EMG input");
-                ui.radio_value(&mut board, 0, "EMG 0");
-                ui.radio_value(&mut board, 1, "EMG 1");
-                if self.draft.double {
-                    ui.small("Both EMGs are used. Select one to edit its settings.");
-                }
-            });
-            if self.draft.double {
-                self.edit_board = board;
-            } else if self.draft.board != board {
-                self.draft.inputs[board as usize] =
-                    self.draft.inputs[self.draft.board as usize].clone();
-                self.draft.board = board;
-            }
-            let input = &mut self.draft.inputs[board as usize];
-            ui.push_id(("emg_input", board), |ui| {
-                gain(ui, "Amplifier gain", &mut input.amplifier);
-                gain(ui, "ADC PGA gain", &mut input.pga);
-                tenth_hz(ui, "High-pass", &mut input.high_pass, 3.3..=70.9);
-                tenth_hz(ui, "Low-pass", &mut input.low_pass, 152.0..=450.0);
-                if self.draft_slot != 0
-                    && self.runtime.board == board
-                    && self.runtime.slot == self.draft_slot
-                    && self.runtime.revision == self.draft_revision
-                {
-                    ui.label(format!(
-                        "Applied cutoffs {:.1} Hz / {:.1} Hz",
-                        self.runtime.applied_high_pass, self.runtime.applied_low_pass
-                    ));
-                }
-                ui.separator();
-                ui.heading("Software filters");
-                let mut remove = None;
-                for (index, filter) in input.notches.iter_mut().enumerate() {
-                    ui.push_id(("notch", index), |ui| {
-                        ui.group(|ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("Notch filter");
-                                if ui.button("Remove").clicked() {
-                                    remove = Some(index);
-                                }
-                            });
-                            tenth_hz(ui, "Frequency", &mut filter.frequency, 1.0..=499.0);
-                            tenth_hz(ui, "Width", &mut filter.width, 0.1..=100.0);
-                            signed_tenth(ui, "Center", &mut filter.center, -60.0..=-0.1, " dB");
-                        });
-                    });
-                }
-                if let Some(index) = remove {
-                    input.notches.remove(index);
-                }
-                if ui
-                    .add_enabled(input.notches.len() < 8, egui::Button::new("Add Filter"))
-                    .clicked()
-                {
-                    input.notches.push(Notch::default());
-                }
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Detection Type");
-                    egui::ComboBox::from_id_salt("detection_type")
-                        .selected_text("Fourier")
-                        .show_ui(ui, |ui| {
-                            ui.selectable_label(true, "Fourier").clicked();
-                        });
-                });
-                ui.heading("Fourier Detection");
-                ui.label("Ignored Fourier Segments");
-                let mut remove = None;
-                for (index, [from, to]) in input.ignored.iter_mut().enumerate() {
-                    ui.push_id(("ignored", index), |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add(
-                                egui::DragValue::new(from)
-                                    .prefix("From ")
-                                    .suffix(" Hz")
-                                    .range(0.0..=500.0)
-                                    .speed(0.1),
-                            );
-                            ui.add(
-                                egui::DragValue::new(to)
-                                    .prefix("To ")
-                                    .suffix(" Hz")
-                                    .range(0.0..=500.0)
-                                    .speed(0.1),
-                            );
-                            if ui.button("Remove").clicked() {
-                                remove = Some(index);
-                            }
-                        });
-                    });
-                }
-                if let Some(index) = remove {
-                    input.ignored.remove(index);
-                }
-                if ui
-                    .add_enabled(input.ignored.len() < 16, egui::Button::new("Add Segment"))
-                    .clicked()
-                {
-                    input.ignored.push([50., 70.]);
-                }
-                ui.separator();
-                ui.heading("Control Motor by EMG");
-                peak(ui, "Minimum FFT peak", &mut input.minimum_peak);
+            if self.draft.detector != 0 {
+                ui.label("Both EMGs · amplifier 16× · PGA 1× · hardware 20–450 Hz");
+                ui.label(
+                    "Fixed causal filters and learned flexion / neutral / extension detection.",
+                );
                 signed_tenth(
                     ui,
-                    "Minimum velocity",
-                    &mut input.minimum_velocity,
-                    -50.0..=50.0,
+                    "Flexion maximum velocity",
+                    &mut self.draft.flexion_maximum,
+                    0.0..=50.0,
                     " rad/s",
                 );
-                peak(ui, "Maximum FFT peak", &mut input.maximum_peak);
                 signed_tenth(
                     ui,
-                    "Maximum velocity",
-                    &mut input.maximum_velocity,
-                    -50.0..=50.0,
+                    "Extension minimum velocity",
+                    &mut self.draft.extension_minimum,
+                    -50.0..=0.0,
                     " rad/s",
                 );
-            });
-            egui::CollapsingHeader::new("Advanced Settings").show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut self.draft.resend_enabled, "Resend hardware parameters");
-                    ui.label("Every");
-                    ui.add(
-                        egui::DragValue::new(&mut self.draft.resend_ms)
-                            .range(100..=65535)
-                            .speed(100)
-                            .suffix(" ms"),
-                    );
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Integration window");
-                    ui.add(
-                        egui::DragValue::new(&mut self.draft.integration_ms)
-                            .range(10..=1000)
-                            .suffix(" ms"),
-                    );
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("FFT hop");
-                    egui::ComboBox::from_id_salt("fft_hop")
-                        .selected_text(format!("{} samples", self.draft.hop))
-                        .show_ui(ui, |ui| {
-                            for hop in [64, 128, 256] {
-                                ui.selectable_value(
-                                    &mut self.draft.hop,
-                                    hop,
-                                    format!("{hop} samples"),
-                                );
-                            }
-                        });
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("FFT window");
-                    egui::ComboBox::from_id_salt("fft_window")
-                        .selected_text(if self.draft.window == 1 {
-                            "Hann"
-                        } else {
-                            "Rectangular"
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.draft.window, 1, "Hann");
-                            ui.selectable_value(&mut self.draft.window, 0, "Rectangular");
-                        });
-                });
-                ui.checkbox(&mut self.draft.remove_mean, "Remove mean")
-                    .on_hover_text(
-                        "Subtract the mean from each FFT window before computing the spectrum.",
-                    );
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Maximum angle");
                     ui.add(
@@ -264,15 +110,211 @@ impl App {
                             .speed(0.1),
                     );
                 });
-            });
-            if self.draft.double {
-                signed_tenth(
-                    ui,
-                    "Absolute Velocity Minimum",
-                    &mut self.draft.absolute_velocity_minimum,
-                    0.0..=50.0,
-                    " rad/s",
-                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut self.draft.resend_enabled, "Resend hardware parameters");
+                    ui.add(
+                        egui::DragValue::new(&mut self.draft.resend_ms)
+                            .range(100..=65535)
+                            .suffix(" ms")
+                            .speed(100),
+                    );
+                });
+            } else {
+                let mut board = if self.draft.double {
+                    self.edit_board
+                } else {
+                    self.draft.board
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("EMG input");
+                    ui.radio_value(&mut board, 0, "EMG 0");
+                    ui.radio_value(&mut board, 1, "EMG 1");
+                    if self.draft.double {
+                        ui.small("Both EMGs are used. Select one to edit its settings.");
+                    }
+                });
+                if self.draft.double {
+                    self.edit_board = board;
+                } else if self.draft.board != board {
+                    self.draft.inputs[board as usize] =
+                        self.draft.inputs[self.draft.board as usize].clone();
+                    self.draft.board = board;
+                }
+                let input = &mut self.draft.inputs[board as usize];
+                ui.push_id(("emg_input", board), |ui| {
+                    gain(ui, "Amplifier gain", &mut input.amplifier);
+                    gain(ui, "ADC PGA gain", &mut input.pga);
+                    tenth_hz(ui, "High-pass", &mut input.high_pass, 3.3..=70.9);
+                    tenth_hz(ui, "Low-pass", &mut input.low_pass, 152.0..=450.0);
+                    if self.draft_slot != 0
+                        && self.runtime.board == board
+                        && self.runtime.slot == self.draft_slot
+                        && self.runtime.revision == self.draft_revision
+                    {
+                        ui.label(format!(
+                            "Applied cutoffs {:.1} Hz / {:.1} Hz",
+                            self.runtime.applied_high_pass, self.runtime.applied_low_pass
+                        ));
+                    }
+                    ui.separator();
+                    ui.heading("Software filters");
+                    let mut remove = None;
+                    for (index, filter) in input.notches.iter_mut().enumerate() {
+                        ui.push_id(("notch", index), |ui| {
+                            ui.group(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("Notch filter");
+                                    if ui.button("Remove").clicked() {
+                                        remove = Some(index);
+                                    }
+                                });
+                                tenth_hz(ui, "Frequency", &mut filter.frequency, 1.0..=499.0);
+                                tenth_hz(ui, "Width", &mut filter.width, 0.1..=100.0);
+                                signed_tenth(ui, "Center", &mut filter.center, -60.0..=-0.1, " dB");
+                            });
+                        });
+                    }
+                    if let Some(index) = remove {
+                        input.notches.remove(index);
+                    }
+                    if ui
+                        .add_enabled(input.notches.len() < 8, egui::Button::new("Add Filter"))
+                        .clicked()
+                    {
+                        input.notches.push(Notch::default());
+                    }
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Detection Type");
+                        egui::ComboBox::from_id_salt("detection_type")
+                            .selected_text("Fourier")
+                            .show_ui(ui, |ui| {
+                                ui.selectable_label(true, "Fourier").clicked();
+                            });
+                    });
+                    ui.heading("Fourier Detection");
+                    ui.label("Ignored Fourier Segments");
+                    let mut remove = None;
+                    for (index, [from, to]) in input.ignored.iter_mut().enumerate() {
+                        ui.push_id(("ignored", index), |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add(
+                                    egui::DragValue::new(from)
+                                        .prefix("From ")
+                                        .suffix(" Hz")
+                                        .range(0.0..=500.0)
+                                        .speed(0.1),
+                                );
+                                ui.add(
+                                    egui::DragValue::new(to)
+                                        .prefix("To ")
+                                        .suffix(" Hz")
+                                        .range(0.0..=500.0)
+                                        .speed(0.1),
+                                );
+                                if ui.button("Remove").clicked() {
+                                    remove = Some(index);
+                                }
+                            });
+                        });
+                    }
+                    if let Some(index) = remove {
+                        input.ignored.remove(index);
+                    }
+                    if ui
+                        .add_enabled(input.ignored.len() < 16, egui::Button::new("Add Segment"))
+                        .clicked()
+                    {
+                        input.ignored.push([50., 70.]);
+                    }
+                    ui.separator();
+                    ui.heading("Control Motor by EMG");
+                    peak(ui, "Minimum FFT peak", &mut input.minimum_peak);
+                    signed_tenth(
+                        ui,
+                        "Minimum velocity",
+                        &mut input.minimum_velocity,
+                        -50.0..=50.0,
+                        " rad/s",
+                    );
+                    peak(ui, "Maximum FFT peak", &mut input.maximum_peak);
+                    signed_tenth(
+                        ui,
+                        "Maximum velocity",
+                        &mut input.maximum_velocity,
+                        -50.0..=50.0,
+                        " rad/s",
+                    );
+                });
+                egui::CollapsingHeader::new("Advanced Settings").show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut self.draft.resend_enabled, "Resend hardware parameters");
+                        ui.label("Every");
+                        ui.add(
+                            egui::DragValue::new(&mut self.draft.resend_ms)
+                                .range(100..=65535)
+                                .speed(100)
+                                .suffix(" ms"),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Integration window");
+                        ui.add(
+                            egui::DragValue::new(&mut self.draft.integration_ms)
+                                .range(10..=1000)
+                                .suffix(" ms"),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("FFT hop");
+                        egui::ComboBox::from_id_salt("fft_hop")
+                            .selected_text(format!("{} samples", self.draft.hop))
+                            .show_ui(ui, |ui| {
+                                for hop in [64, 128, 256] {
+                                    ui.selectable_value(
+                                        &mut self.draft.hop,
+                                        hop,
+                                        format!("{hop} samples"),
+                                    );
+                                }
+                            });
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("FFT window");
+                        egui::ComboBox::from_id_salt("fft_window")
+                            .selected_text(if self.draft.window == 1 {
+                                "Hann"
+                            } else {
+                                "Rectangular"
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.draft.window, 1, "Hann");
+                                ui.selectable_value(&mut self.draft.window, 0, "Rectangular");
+                            });
+                    });
+                    ui.checkbox(&mut self.draft.remove_mean, "Remove mean")
+                        .on_hover_text(
+                            "Subtract the mean from each FFT window before computing the spectrum.",
+                        );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Maximum angle");
+                        ui.add(
+                            egui::DragValue::new(&mut self.draft.maximum_angle)
+                                .range(0.1..=180.0)
+                                .suffix("°")
+                                .speed(0.1),
+                        );
+                    });
+                });
+                if self.draft.double {
+                    signed_tenth(
+                        ui,
+                        "Absolute Velocity Minimum",
+                        &mut self.draft.absolute_velocity_minimum,
+                        0.0..=50.0,
+                        " rad/s",
+                    );
+                }
             }
             ui.separator();
             ui.label("Profile name");
@@ -356,7 +398,7 @@ impl App {
         } else if self.runtime.recovering {
             "Returning to range"
         } else if active && self.runtime.waiting_for_fft {
-            "Holding · waiting for fresh FFT"
+            "Holding · waiting for fresh EMG detection"
         } else if active {
             "Auto active"
         } else if !self.state.calibrated {
@@ -365,6 +407,15 @@ impl App {
             "Stopped"
         };
         ui.label(status);
+        if ui
+            .add_enabled(!self.busy, egui::Button::new("Refresh detector timing"))
+            .clicked()
+        {
+            self.send(Work::Command(19, Vec::new()));
+        }
+        if !self.detector_timing.is_empty() {
+            ui.label(&self.detector_timing);
+        }
         ui.label(format!(
             "Encoder {:.1}° · target {:.1}°",
             self.state.measured, self.state.target
@@ -455,8 +506,17 @@ impl App {
                 self.subscribe(mask);
             }
         }
+        let learned = self
+            .active_profile
+            .as_ref()
+            .is_some_and(|p| p.detector != 0)
+            || self.profiles.iter().any(|p| {
+                p.slot == self.runtime.slot
+                    && p.revision == self.runtime.revision
+                    && p.detector != 0
+            });
         self.graphs
-            .show(ui, self.signal_mask, self.runtime.board == 2);
+            .show(ui, self.signal_mask, self.runtime.board == 2, learned);
     }
 
     fn subscribe(&mut self, mask: u8) {

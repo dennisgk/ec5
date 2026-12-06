@@ -73,6 +73,7 @@ pub enum Event {
     RecordingAvailable(u32, u32, u8, bool, u32),
     DownloadProgress(u32, u32),
     RecordingDownloaded(PathBuf),
+    DetectorTiming(String),
     Error(String),
     Done,
 }
@@ -332,6 +333,7 @@ impl Link {
             revision: u32::from_le_bytes(result[1..].try_into().unwrap()),
             name: profile.name.trim().to_owned(),
             double: profile.double,
+            detector: profile.detector,
         };
         let _ = events.try_send(Event::ProfileSaved(saved, profile));
         Ok(())
@@ -354,7 +356,8 @@ fn profile_summary(slot: u8, bytes: &[u8]) -> Result<Summary, String> {
         slot,
         revision,
         name: name.into(),
-        double: bytes[4] == 3,
+        double: bytes[4] >= 3,
+        detector: bytes[4].saturating_sub(3),
     })
 }
 
@@ -696,7 +699,25 @@ async fn worker(
                 Ok(())
             }
             Work::Command(op, data) => match &mut link {
-                Some(active) => active.send(op, &data, &events).await.map(|_| ()),
+                Some(active) => active.send(op, &data, &events).await.and_then(|reply| {
+                    if op == 19 {
+                        if reply.len() != 14 || reply[0] > 3 || reply[1] > 1 {
+                            return Err("Invalid detector timing response; update firmware".into());
+                        }
+                        let word = |offset| {
+                            u32::from_le_bytes(reply[offset..offset + 4].try_into().unwrap())
+                        };
+                        let message = format!(
+                            "Ready {} · {} frames · max DSP frame {} µs · {} resets",
+                            reply[1] != 0,
+                            word(2),
+                            word(6),
+                            word(10)
+                        );
+                        let _ = events.try_send(Event::DetectorTiming(message));
+                    }
+                    Ok(())
+                }),
                 None => Err("Not connected".into()),
             },
             Work::ListProfiles => match &mut link {
@@ -708,7 +729,7 @@ async fn worker(
                     async {
                         let (_, profile) =
                             active.read_saved_profile(slot, revision, &events).await?;
-                        if !profile.double {
+                        if !profile.double || profile.detector != 0 {
                             return Err("Recording requires a Double EMG profile".into());
                         }
                         let mut key = profile::key(slot, revision);

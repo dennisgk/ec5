@@ -279,7 +279,7 @@ uint8_t mobile_command(uint8_t op, const uint8_t *p, size_t n, unsigned mtu, uin
             return STATUS_CANCELLED;
         }
         if (!mobile_profile_decode(profile->bytes, profile->size, &settings) ||
-            settings.emg.board_mask != 3) {
+            settings.emg.board_mask != 3 || settings.emg.detector_type) {
             return STATUS_INVALID;
         }
         control_stop(); // Inhibit all motor output before applying acquisition settings.
@@ -327,6 +327,19 @@ uint8_t mobile_command(uint8_t op, const uint8_t *p, size_t n, unsigned mtu, uin
         return sd_record_info(read_u32(p), reply);
     case 18:
         return n == 9 ? sd_record_download(read_u32(p), read_u32(p + 4), p[8]) : STATUS_INVALID;
+    case 19: {
+        if (n) {
+            return STATUS_INVALID;
+        }
+        emg_detector_diagnostics d = emg_detector_status();
+        *reply++ = d.kind;
+        *reply++ = d.ready;
+        write_u32(&reply, d.frames);
+        write_u32(&reply, d.maximum_us);
+        write_u32(&reply, d.resets);
+        *reply_size = 14;
+        return STATUS_OK;
+    }
     default:
         return STATUS_INVALID;
     }

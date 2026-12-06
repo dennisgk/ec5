@@ -7,6 +7,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "learned_detector.h"
 #include "mobile_stream.h"
 #include "sd_record.h"
 #include "telemetry.h"
@@ -37,6 +38,14 @@ static float scales[2];
 static int control_board = -1;
 static unsigned profile_board_mask;
 static uint16_t profile_velocity_minimum;
+// Only the DSP task touches learned_state. Commands exchange a small generation
+// and published result under state_lock; model evaluation never holds the lock.
+static learned_detector learned;
+static uint8_t learned_kind;
+static int16_t learned_flexion, learned_extension;
+static uint32_t learned_generation;
+static emg_profile_decision learned_decision;
+static emg_detector_diagnostics learned_diagnostics;
 static emg_detection_config detection_configs[2];
 static struct {
     bool ready, detected;
@@ -67,6 +76,8 @@ static processing_config default_processor(void)
 // revisions before publishing. No command can modify buffers under an FFT.
 static void invalidate(unsigned b)
 {
+    ++learned_generation;
+    learned_decision.valid = false;
     ++processors[b].revision;
     telemetry_changed();
     process_head[b] = process_tail[b] = 0;
@@ -183,7 +194,7 @@ static bool accept_record(const capture_record *record)
     telemetry_append(b, &sample, sizeof(sample), telemetry_epoch());
     portENTER_CRITICAL(&state_lock);
     bool processing = processors[b].integration_enabled || processors[b].fourier_enabled ||
-                      processors[b].notch_enabled;
+                      processors[b].notch_enabled || learned_kind;
     if (processing) {
         if (process_head[b] - process_tail[b] == PROCESS_CAPACITY) {
             ++process_tail[b];
@@ -257,8 +268,17 @@ static void drain_task(void *unused)
 static void processing_task(void *unused)
 {
     (void)unused;
+    uint32_t generation = UINT32_MAX;
     while (true) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        portENTER_CRITICAL(&state_lock);
+        uint32_t next_generation = learned_generation;
+        uint8_t kind = learned_kind;
+        portEXIT_CRITICAL(&state_lock);
+        if (generation != next_generation) {
+            learned_configure(&learned, kind);
+            generation = next_generation;
+        }
         for (unsigned b = 0; b < 2; ++b) {
             emg_sample batch[16];
             unsigned count;
@@ -272,8 +292,18 @@ static void processing_task(void *unused)
                     batch[count++] = process_ring[b][process_tail[b]++ % PROCESS_CAPACITY];
                 }
                 portEXIT_CRITICAL(&state_lock);
+                if (kind) {
+                    // These optional plots are independent of the detector's
+                    // fixed preprocessing and never alter its learned features.
+                    uint8_t mask = mobile_stream_mask();
+                    config.integration_enabled = (mask & 4) != 0;
+                    config.fourier_enabled = (mask & 8) != 0;
+                    config.notch_enabled = false;
+                }
                 processor *state = &processing_states[b];
-                if (state->config.revision != config.revision) {
+                if (state->config.revision != config.revision ||
+                    state->config.integration_enabled != config.integration_enabled ||
+                    state->config.fourier_enabled != config.fourier_enabled) {
                     processing_reset(state, &config);
                 }
                 filtered_sample filtered[16];
@@ -282,8 +312,20 @@ static void processing_task(void *unused)
                 uint32_t epoch = telemetry_epoch();
                 uint32_t previous_frame = state->spectrum.frame;
                 for (unsigned n = 0; n < count; ++n) {
-                    float value = processing_push(state, batch[n].raw * scale, batch[n].time_us,
-                                                  batch[n].sequence);
+                    float input = batch[n].raw * scale;
+                    if (kind) {
+                        input =
+                            learned_push(&learned, b, input, batch[n].time_us, batch[n].sequence);
+                    }
+                    if (!isfinite(input)) {
+                        // A queued sample older than a detector restart cannot
+                        // contaminate the optional integrator/FFT with NaN.
+                        processing_reset(state, &config);
+                        filtered[n] = (filtered_sample){batch[n].time_us, NAN, batch[n].sequence};
+                        continue;
+                    }
+                    float value =
+                        processing_push(state, input, batch[n].time_us, batch[n].sequence);
                     filtered[n] = (filtered_sample){batch[n].time_us, value, batch[n].sequence};
                     if (state->integrated.ready) {
                         integrated[integrated_count++] =
@@ -310,7 +352,8 @@ static void processing_task(void *unused)
                     if (!state->spectrum.ready) {
                         detections[b].ready = false;
                     }
-                    if (new_frame && detection_configs[b].revision == detection_config.revision) {
+                    if (!kind && new_frame &&
+                        detection_configs[b].revision == detection_config.revision) {
                         bool detected = peak >= detection_config.threshold;
                         bool selected = control_board == (int)b;
                         float velocity = emg_detection_velocity(peak, &detection_config);
@@ -347,11 +390,15 @@ static void processing_task(void *unused)
                 if (publish) {
                     if (config.notch_enabled) {
                         for (unsigned n = 0; n < count; ++n) {
-                            telemetry_append(2 + b, &filtered[n], sizeof(filtered[n]), epoch);
+                            if (isfinite(filtered[n].millivolts)) {
+                                telemetry_append(2 + b, &filtered[n], sizeof(filtered[n]), epoch);
+                            }
                         }
                     } else if (mobile_stream_mask() & 2) {
                         for (unsigned n = 0; n < count; ++n) {
-                            mobile_stream_record(2 + b, &filtered[n], epoch);
+                            if (isfinite(filtered[n].millivolts)) {
+                                mobile_stream_record(2 + b, &filtered[n], epoch);
+                            }
                         }
                     }
                     for (unsigned n = 0; n < integrated_count; ++n) {
@@ -381,6 +428,37 @@ static void processing_task(void *unused)
                 // Bound each board's work. A clearing ring can never make this
                 // task monopolize the HP core or starve serial.
             } while (false);
+        }
+        if (kind) {
+            int64_t start = esp_timer_get_time();
+            bool updated = learned_poll(&learned);
+            uint32_t elapsed = (uint32_t)(esp_timer_get_time() - start);
+            emg_detection_record record = {0};
+            portENTER_CRITICAL(&state_lock);
+            if (generation == learned_generation) {
+                learned_diagnostics.kind = kind;
+                learned_diagnostics.ready = learned.result.ready;
+                learned_diagnostics.frames = learned.result.frames;
+                learned_diagnostics.resets = learned.result.resets;
+                if (elapsed > learned_diagnostics.maximum_us) {
+                    learned_diagnostics.maximum_us = elapsed;
+                }
+                if (!learned.result.ready) {
+                    learned_decision.valid = false;
+                } else if (updated) {
+                    float velocity = learned_velocity(learned.result.command, learned_flexion,
+                                                      learned_extension);
+                    learned_decision =
+                        (emg_profile_decision){true, velocity, (uint64_t)esp_timer_get_time()};
+                    record = (emg_detection_record){
+                        learned.result.time_us, learned.result.frames, learned.result.command,
+                        learned.result.command != 0 ? 1u : 0u, velocity};
+                }
+            }
+            portEXIT_CRITICAL(&state_lock);
+            if (record.frame) {
+                mobile_stream_record(8, &record, telemetry_epoch());
+            }
         }
         portENTER_CRITICAL(&state_lock);
         bool pending = process_head[0] != process_tail[0] || process_head[1] != process_tail[1];
@@ -461,6 +539,13 @@ uint8_t emg_activate(bool enabled)
 
 uint8_t emg_adjust(unsigned b, unsigned property, uint16_t value, float *actual)
 {
+    portENTER_CRITICAL(&state_lock);
+    bool learned_active = learned_kind != 0;
+    portEXIT_CRITICAL(&state_lock);
+    if (learned_active) {
+        // A gain/cutoff change invalidates the trained model's physical inputs.
+        return STATUS_NOT_READY;
+    }
     if (b > 1 || property > EMG_PROPERTY_LOW_PASS) {
         return STATUS_INVALID;
     }
@@ -536,6 +621,9 @@ void emg_control_disable(void)
 {
     portENTER_CRITICAL(&state_lock);
     control_board = -1;
+    learned_kind = 0;
+    ++learned_generation;
+    learned_decision.valid = false;
     portEXIT_CRITICAL(&state_lock);
     controller_request_output(false, 0);
 }
@@ -710,6 +798,10 @@ static uint8_t profile_apply(const emg_profile_config *profile, bool raw_only)
     portENTER_CRITICAL(&state_lock);
     profile_board_mask = profile->board_mask;
     profile_velocity_minimum = profile->absolute_velocity_minimum;
+    learned_kind = raw_only ? 0 : profile->detector_type;
+    learned_flexion = profile->flexion_maximum;
+    learned_extension = profile->extension_minimum;
+    learned_diagnostics = (emg_detector_diagnostics){.kind = learned_kind};
     for (unsigned b = 0; b < 2; ++b) {
         if (!(profile_board_mask & (1u << b))) {
             continue;
@@ -717,7 +809,7 @@ static uint8_t profile_apply(const emg_profile_config *profile, bool raw_only)
         processing_config processing = profile->boards[b].processing;
         emg_detection_config curve = profile->boards[b].curve;
         processing.revision = processors[b].revision;
-        processing.fourier_enabled = processing.integration_enabled = !raw_only;
+        processing.fourier_enabled = processing.integration_enabled = !raw_only && !learned_kind;
         if (raw_only) {
             processing.notch_enabled = false;
         }
@@ -758,11 +850,34 @@ emg_profile_decision emg_profile_latest(void)
 {
     uint64_t now = (uint64_t)esp_timer_get_time();
     portENTER_CRITICAL(&state_lock);
-    emg_profile_decision result =
-        profile_board_mask == 3
-            ? emg_profile_combine(profile_decision(0, now), profile_decision(1, now),
-                                  profile_velocity_minimum)
-            : profile_decision(profile_board_mask == 2, now);
+    emg_profile_decision result;
+    if (learned_kind) {
+        result = learned_decision;
+        result.valid = boards[0].active && boards[1].active && boards[0].configured &&
+                       boards[1].configured &&
+                       processing_result_fresh(result.valid, now, result.published_us, 150000);
+        if (!result.valid) {
+            result.velocity = 0;
+        }
+    } else {
+        result = profile_board_mask == 3
+                     ? emg_profile_combine(profile_decision(0, now), profile_decision(1, now),
+                                           profile_velocity_minimum)
+                     : profile_decision(profile_board_mask == 2, now);
+    }
+    portEXIT_CRITICAL(&state_lock);
+    return result;
+}
+
+emg_detector_diagnostics emg_detector_status(void)
+{
+    portENTER_CRITICAL(&state_lock);
+    emg_detector_diagnostics result = learned_diagnostics;
+    result.kind = learned_kind;
+    result.ready = learned_kind && boards[0].active && boards[1].active && boards[0].configured &&
+                   boards[1].configured &&
+                   processing_result_fresh(learned_decision.valid, (uint64_t)esp_timer_get_time(),
+                                           learned_decision.published_us, 150000);
     portEXIT_CRITICAL(&state_lock);
     return result;
 }

@@ -1,0 +1,92 @@
+[
+  {
+    "run": "5f684590",
+    "kind": 1,
+    "frames": 5076,
+    "max_feature_error": 0.015748028210767623,
+    "p99_feature_error": 2.231208741410473e-05,
+    "max_probability_error": 1.8106588981492422e-06,
+    "direction_agreement": 1.0,
+    "max_command_error": 2.3159628139701738e-06
+  },
+  {
+    "run": "5f684590",
+    "kind": 2,
+    "frames": 5076,
+    "max_feature_error": 0.0007023321642343205,
+    "p99_feature_error": 2.222038390240037e-05,
+    "max_probability_error": 5.583382931440006e-06,
+    "direction_agreement": 1.0,
+    "max_command_error": 3.0781110075261964e-06
+  },
+  {
+    "run": "5f684590",
+    "kind": 3,
+    "frames": 5076,
+    "max_feature_error": 0.015748028210767623,
+    "p99_feature_error": 2.231208741410473e-05,
+    "max_probability_error": 1.3756867833780717e-07,
+    "direction_agreement": 1.0,
+    "max_command_error": 1.2907577882637078e-06
+  },
+  {
+    "run": "c049d6bf",
+    "kind": 1,
+    "frames": 5632,
+    "max_feature_error": 0.015873013744278547,
+    "p99_feature_error": 2.271332535107581e-05,
+    "max_probability_error": 0.00011576806042545851,
+    "direction_agreement": 1.0,
+    "max_command_error": 3.0654412255803898e-06
+  },
+  {
+    "run": "c049d6bf",
+    "kind": 2,
+    "frames": 5632,
+    "max_feature_error": 0.0008756408608228128,
+    "p99_feature_error": 2.3977307699896075e-05,
+    "max_probability_error": 4.706837983370349e-06,
+    "direction_agreement": 1.0,
+    "max_command_error": 2.5832061146813246e-06
+  },
+  {
+    "run": "c049d6bf",
+    "kind": 3,
+    "frames": 5632,
+    "max_feature_error": 0.015873013744278547,
+    "p99_feature_error": 2.271332535107581e-05,
+    "max_probability_error": 0.004299927913491486,
+    "direction_agreement": 1.0,
+    "max_command_error": 2.106010658531332e-06
+  },
+  {
+    "run": "c203e3ce",
+    "kind": 1,
+    "frames": 5510,
+    "max_feature_error": 0.01587301232512034,
+    "p99_feature_error": 2.4491840231956887e-05,
+    "max_probability_error": 0.0006537427631936321,
+    "direction_agreement": 1.0,
+    "max_command_error": 2.860669027604512e-06
+  },
+  {
+    "run": "c203e3ce",
+    "kind": 2,
+    "frames": 5510,
+    "max_feature_error": 0.0015003996776936646,
+    "p99_feature_error": 3.315084500565392e-05,
+    "max_probability_error": 9.275925701768273e-06,
+    "direction_agreement": 1.0,
+    "max_command_error": 7.0994712078331634e-06
+  },
+  {
+    "run": "c203e3ce",
+    "kind": 3,
+    "frames": 5510,
+    "max_feature_error": 0.01587301232512034,
+    "p99_feature_error": 2.4491840231956887e-05,
+    "max_probability_error": 1.2153349715493533e-07,
+    "direction_agreement": 1.0,
+    "max_command_error": 1.8321746645399983e-06
+  }
+]

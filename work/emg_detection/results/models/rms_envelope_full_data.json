@@ -1,0 +1,70 @@
+{
+  "config": {
+    "family": "rms_envelope",
+    "window": 128,
+    "regularization": 0.3,
+    "depth": 3
+  },
+  "classes": [
+    -1,
+    0,
+    1
+  ],
+  "training_converged": true,
+  "feature_mean": [
+    0.13978711424910675,
+    -0.031866346880698955
+  ],
+  "feature_scale": [
+    1.3434302518044308,
+    0.48389080716164284
+  ],
+  "magnitude": {
+    "-1": {
+      "weights": [
+        0.20726798280190212,
+        0.08373146083249616
+      ],
+      "bias": 0.38827946787085965
+    },
+    "1": {
+      "weights": [
+        0.24851201925328087,
+        0.12563483975374803
+      ],
+      "bias": 0.3082580551074071
+    }
+  },
+  "weights": [
+    [
+      0.9326208302851895,
+      0.18499164676820584
+    ],
+    [
+      -0.5952438504802254,
+      -0.06171258608252153
+    ],
+    [
+      1.431052476641832,
+      0.04576851178460971
+    ]
+  ],
+  "bias": [
+    -1.382132707699043,
+    -1.2082800955070758,
+    -1.7209893766409996
+  ],
+  "confidence": 0.5,
+  "smoothing_s": 0.0,
+  "training_runs": [
+    "5f684590",
+    "c049d6bf",
+    "c203e3ce"
+  ],
+  "note": "Full-data prototype; evaluate on a NEW recording. Reported CV metrics use separate fold models.",
+  "training_sha256": [
+    "cd25ae278211f46aca5378bfca18c93151a04bc23f7ae2d01be9d92fbc5aea6b",
+    "6ab3464364f02ccfa8c8f87dbe3abcc083ac35970433b4f10ee8060eded6a0f1",
+    "930bb9feb3befbb1f2f0700ba73f4ec9dbb94d82ab8f99963ec2b84cdff46f2d"
+  ]
+}

@@ -85,7 +85,9 @@ typedef struct {
 typedef struct {
     emg_profile_board boards[2];
     unsigned board_mask;
-    uint16_t absolute_velocity_minimum; // tenths of rad/s
+    uint16_t absolute_velocity_minimum;         // tenths of rad/s
+    uint8_t detector_type;                      // 0=Fourier, 1=LDA, 2=Neural, 3=Trees
+    int16_t flexion_maximum, extension_minimum; // signed tenths of motor rad/s
 } emg_profile_config;
 
 static inline emg_profile_decision emg_profile_combine(emg_profile_decision a,
@@ -104,6 +106,12 @@ static inline emg_profile_decision emg_profile_combine(emg_profile_decision a,
 uint8_t emg_profile_apply(const emg_profile_config *profile);
 uint8_t emg_profile_apply_raw(const emg_profile_config *profile);
 emg_profile_decision emg_profile_latest(void);
+typedef struct {
+    uint8_t kind;
+    bool ready;
+    uint32_t frames, maximum_us, resets;
+} emg_detector_diagnostics;
+emg_detector_diagnostics emg_detector_status(void);
 typedef struct {
     board_config boards[2];
     processing_config processing[2];
