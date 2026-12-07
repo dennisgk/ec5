@@ -6,6 +6,7 @@ const FFT_BINS: usize = 129;
 const FFT_BYTES: usize = 17 + 4 * FFT_BINS;
 const COLORS: [egui::Color32; 2] = [egui::Color32::LIGHT_BLUE, egui::Color32::LIGHT_GREEN];
 const COMBINED: usize = 6;
+pub const CONFIDENCE_MASK: u8 = 64;
 pub const LABELS: [&str; 6] = [
     "Plot Raw EMG",
     "Plot Filtered EMG",
@@ -26,6 +27,12 @@ pub struct Point {
 pub enum Samples {
     Time(Vec<Point>),
     Spectrum(Vec<Option<f32>>),
+    Confidences(Vec<ConfidencePoint>),
+}
+
+pub struct ConfidencePoint {
+    milliseconds: u32,
+    probability: [f32; 3], // Extension, neutral, flexion; smoothed on the ESP32.
 }
 
 pub struct Batch {
@@ -37,7 +44,9 @@ pub struct Batch {
 
 impl Batch {
     pub fn subscription_bit(&self) -> u8 {
-        1 << if self.kind as usize == COMBINED {
+        1 << if self.kind == 7 {
+            6
+        } else if self.kind as usize == COMBINED {
             4
         } else {
             self.kind
@@ -56,7 +65,7 @@ pub struct Assembly {
 
 impl Assembly {
     pub fn push(&mut self, packet: &[u8]) -> Option<Batch> {
-        if packet.len() < 11 || packet[0] != 1 || !matches!(packet[1], 0..=6 | 8..=12) {
+        if packet.len() < 11 || packet[0] != 1 || !matches!(packet[1], 0..=12) {
             self.bytes.clear();
             return None;
         }
@@ -100,7 +109,35 @@ impl Assembly {
 fn decode(stream: u8, epoch: u16, bytes: &[u8]) -> Option<Batch> {
     let kind = stream & 7;
     let read = |data: &[u8]| f32::from_le_bytes(data.try_into().unwrap());
-    let samples = if kind == 3 {
+    let samples = if kind == 7 {
+        if bytes.len() < 5
+            || !(1..=16).contains(&bytes[0])
+            || bytes.len() != 5 + 14 * bytes[0] as usize
+        {
+            return None;
+        }
+        let base = u32::from_le_bytes(bytes[1..5].try_into().unwrap());
+        let mut points = Vec::with_capacity(bytes[0] as usize);
+        for record in bytes[5..].chunks_exact(14) {
+            let offset = u16::from_le_bytes([record[0], record[1]]);
+            let probability = [
+                read(&record[2..6]),
+                read(&record[6..10]),
+                read(&record[10..14]),
+            ];
+            if probability
+                .iter()
+                .any(|p| !p.is_finite() || !(0.0..=1.0).contains(p))
+            {
+                return None;
+            }
+            points.push(ConfidencePoint {
+                milliseconds: base.wrapping_add(u32::from(offset)),
+                probability,
+            });
+        }
+        Samples::Confidences(points)
+    } else if kind == 3 {
         if bytes.len() != FFT_BYTES {
             return None;
         }
@@ -156,6 +193,7 @@ pub struct Graphs {
     start: Option<u32>,
     latest: f64,
     generation: u64,
+    confidences: VecDeque<ConfidencePoint>,
 }
 
 impl Default for Graphs {
@@ -169,6 +207,7 @@ impl Default for Graphs {
             start: None,
             latest: 0.,
             generation: 0,
+            confidences: VecDeque::new(),
         }
     }
 }
@@ -177,6 +216,7 @@ impl Graphs {
     pub fn clear(&mut self) {
         self.time.iter_mut().flatten().for_each(VecDeque::clear);
         self.spectrum.iter_mut().for_each(Vec::clear);
+        self.confidences.clear();
         self.start = None;
         self.latest = 0.;
         self.generation = self.generation.wrapping_add(1);
@@ -203,7 +243,93 @@ impl Graphs {
                 }
             }
             Samples::Spectrum(spectrum) => self.spectrum[batch.board] = spectrum,
+            Samples::Confidences(points) => {
+                for point in points {
+                    let origin = *self.start.get_or_insert(point.milliseconds);
+                    let seconds = relative_time(point.milliseconds, origin);
+                    if self
+                        .confidences
+                        .back()
+                        .is_some_and(|last| seconds <= relative_time(last.milliseconds, origin))
+                    {
+                        continue;
+                    }
+                    self.latest = self.latest.max(seconds);
+                    self.confidences.push_back(point);
+                    if self.confidences.len() > 4096 {
+                        self.confidences.pop_front();
+                    }
+                }
+            }
         }
+    }
+
+    pub fn show_confidences(&self, ui: &mut egui::Ui, derived_neutral: bool) {
+        let window = self.window.clamp(0.1, 30.);
+        let origin = self.start.unwrap_or(0);
+        let latest = self
+            .confidences
+            .back()
+            .map_or(0., |p| relative_time(p.milliseconds, origin));
+        let right = latest.max(window);
+        let id = ("auto_confidences", self.generation);
+        let window_id = ui.id().with(id).with("window");
+        let previous_window = ui.data(|data| data.get_temp::<f64>(window_id));
+        ui.data_mut(|data| data.insert_temp(window_id, window));
+        Plot::new(id)
+            .height(220.)
+            .legend(egui_plot::Legend::default())
+            .x_axis_label("Seconds")
+            .y_axis_label("Confidence (%)")
+            .allow_drag(egui::Vec2b::new(!self.autoscroll, false))
+            .allow_zoom(false)
+            .auto_bounds(egui::Vec2b::FALSE)
+            .show(ui, |plot| {
+                if self.autoscroll || previous_window.is_none() {
+                    plot.set_plot_bounds_x((right - window)..=right);
+                } else if previous_window != Some(window) {
+                    let center = plot.plot_bounds().center().x;
+                    plot.set_plot_bounds_x((center - window / 2.)..=(center + window / 2.));
+                }
+                plot.set_plot_bounds_y(0.0..=100.0);
+                for (index, (name, color)) in [
+                    ("Extension", egui::Color32::LIGHT_BLUE),
+                    (
+                        if derived_neutral {
+                            "Neutral (derived)"
+                        } else {
+                            "Neutral"
+                        },
+                        egui::Color32::GRAY,
+                    ),
+                    ("Flexion", egui::Color32::LIGHT_GREEN),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let mut segment = Vec::new();
+                    let mut previous = None;
+                    let mut number = 0;
+                    for point in &self.confidences {
+                        let time = relative_time(point.milliseconds, origin);
+                        if previous.is_some_and(|last| time - last > 0.25) && !segment.is_empty() {
+                            draw_segment(
+                                plot,
+                                name,
+                                ("confidence", index, number),
+                                std::mem::take(&mut segment),
+                                color,
+                            );
+                            number += 1;
+                        }
+                        segment.push([time, f64::from(point.probability[index]) * 100.]);
+                        previous = Some(time);
+                    }
+                    if !segment.is_empty() {
+                        draw_segment(plot, name, ("confidence", index, number), segment, color);
+                    }
+                }
+            });
     }
 
     pub fn show(&self, ui: &mut egui::Ui, mask: u8, double: bool, learned: bool) {
@@ -454,6 +580,54 @@ fn relative_time(milliseconds: u32, origin: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn confidence_batches_reassemble_all_three_classes_and_reject_invalid_values() {
+        let mut payload = vec![2];
+        payload.extend(1000u32.to_le_bytes());
+        for (offset, values) in [(0u16, [0.2f32, 0.5, 0.3]), (40, [0.4, 0.4, 0.2])] {
+            payload.extend(offset.to_le_bytes());
+            for value in values {
+                payload.extend(value.to_le_bytes());
+            }
+        }
+        let header = [1, 7, 3, 0, 9, 0, 0, 0, 33, 0];
+        let mut receiver = Assembly::default();
+        assert!(
+            receiver
+                .push(&[header.as_slice(), &payload[..10]].concat())
+                .is_none()
+        );
+        let mut last = header;
+        last[6] = 10;
+        let batch = receiver
+            .push(&[last.as_slice(), &payload[10..]].concat())
+            .unwrap();
+        assert_eq!(batch.kind, 7);
+        assert_eq!(batch.subscription_bit(), CONFIDENCE_MASK);
+        let Samples::Confidences(points) = &batch.samples else {
+            panic!("Expected confidences");
+        };
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[0].probability, [0.2, 0.5, 0.3]);
+        assert_eq!(points[1].milliseconds, 1040);
+        let mut graphs = Graphs::default();
+        graphs.push(batch);
+        assert_eq!(graphs.confidences.len(), 2);
+        graphs.clear();
+        assert!(graphs.confidences.is_empty());
+        let mut independent = payload.clone();
+        for (offset, value) in [(7, 0.8f32), (11, 0.9), (15, 0.7)] {
+            independent[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        assert!(decode(7, 3, &independent).is_some());
+        assert!(decode(7, 3, &payload[..payload.len() - 1]).is_none());
+        for invalid in [f32::NAN, f32::INFINITY, -0.1, 1.1] {
+            let mut bad = payload.clone();
+            bad[7..11].copy_from_slice(&invalid.to_le_bytes());
+            assert!(decode(7, 3, &bad).is_none());
+        }
+    }
+
     #[test]
     fn recording_download_packets_do_not_enter_live_preview_decoder() {
         let mut receiver = Assembly::default();

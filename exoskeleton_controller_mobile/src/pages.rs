@@ -71,6 +71,14 @@ impl App {
                     "Double EMG Learned LDA",
                     "Double EMG Learned Neural",
                     "Double EMG Learned Trees",
+                    "Double EMG Neural Hold (experimental)",
+                    "Double EMG Neural 0001",
+                    "Double EMG Trees Other",
+                    "Double EMG Neural Other",
+                    "Double EMG Dual Neural",
+                    "Double EMG Dual Neural Neutral Priority",
+                    "Double EMG On-Arm Dual Neural",
+                    "Double EMG On-Arm Neutral Priority",
                 ];
                 egui::ComboBox::from_id_salt("movement")
                     .selected_text(names[choice as usize])
@@ -80,13 +88,60 @@ impl App {
                         }
                     });
                 self.draft.double = choice != 0;
-                self.draft.detector = choice.saturating_sub(1);
+                self.draft.set_detector(choice.saturating_sub(1));
             });
             if self.draft.detector != 0 {
-                ui.label("Both EMGs · amplifier 16× · PGA 1× · hardware 20–450 Hz");
+                if self.draft.detector == 4 {
+                    ui.label("Experimental · trained with raised-arm neutral examples. Held-out movement detection remains limited.");
+                }
+                ui.label(if self.draft.detector >= 6 {
+                    "Both EMGs · amplifier 4× · PGA 4× · hardware 20–450 Hz"
+                } else if self.draft.detector == 5 {
+                    "Both EMGs · amplifier 16× · PGA 1× · hardware 70.9–152 Hz"
+                } else {
+                    "Both EMGs · amplifier 16× · PGA 1× · hardware 20–450 Hz"
+                });
                 ui.label(
                     "Fixed causal filters and learned flexion / neutral / extension detection.",
                 );
+                if self.draft.detector >= 6 {
+                    if self.draft.detector >= 8 {
+                        ui.label(if matches!(self.draft.detector, 9 | 11) {
+                            "Two independent networks · onset: 3 frames · minimum command: 5%"
+                        } else {
+                            "Two independent networks · derived neutral · graded difference output"
+                        });
+                    }
+                    ui.checkbox(&mut self.draft.angle_confidence, "Use encoder angle for confidence thresholds");
+                    let controls: Vec<(&str, &mut u16)> = if self.draft.angle_confidence {
+                        vec![
+                            ("Flexion threshold at 0°", &mut self.draft.flexion_confidence_zero),
+                            ("Flexion threshold at maximum angle", &mut self.draft.flexion_confidence_maximum),
+                            ("Extension threshold at 0°", &mut self.draft.extension_confidence_zero),
+                            ("Extension threshold at maximum angle", &mut self.draft.extension_confidence_maximum),
+                        ]
+                    } else {
+                        vec![
+                            ("Flexion confidence threshold", &mut self.draft.flexion_confidence),
+                            ("Extension confidence threshold", &mut self.draft.extension_confidence),
+                        ]
+                    };
+                    for (label, value) in controls {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(label);
+                            let mut percent = *value as f32 / 10.;
+                            if ui.add(egui::DragValue::new(&mut percent).range(0.0..=99.9).speed(0.1).suffix("%"))
+                                .changed()
+                            {
+                                *value = (percent * 10.).round() as u16;
+                            }
+                        });
+                    }
+                    if self.draft.angle_confidence {
+                        ui.label("Thresholds interpolate linearly from calibrated 0° to Maximum angle. Calibration and fresh encoder feedback are required.");
+                    }
+                    ui.label("Speed follows an S-curve from zero at each direction's threshold to full speed at 100%. Neutral stops.");
+                }
                 signed_tenth(
                     ui,
                     "Flexion maximum velocity",
@@ -420,6 +475,53 @@ impl App {
             "Encoder {:.1}° · target {:.1}°",
             self.state.measured, self.state.target
         ));
+        let confidence_profile = if active {
+            self.profiles
+                .iter()
+                .find(|p| p.slot == self.runtime.slot && p.revision == self.runtime.revision)
+                .or(self.active_profile.as_ref())
+        } else {
+            self.profiles.iter().find(|p| p.slot == self.auto_slot)
+        };
+        let derived_neutral = confidence_profile.is_some_and(|p| p.detector >= 8);
+        if confidence_profile.is_some_and(|p| (2..=11).contains(&p.detector)) {
+            ui.heading("Confidences");
+            let mut streaming = self.runtime.mask & signals::CONFIDENCE_MASK != 0;
+            if ui
+                .add_enabled(
+                    active && !self.busy,
+                    egui::Checkbox::new(&mut streaming, "Stream confidences"),
+                )
+                .changed()
+            {
+                let mut data = profile::key(self.runtime.slot, self.runtime.revision);
+                data.push(if streaming {
+                    self.runtime.mask | signals::CONFIDENCE_MASK
+                } else {
+                    self.runtime.mask & !signals::CONFIDENCE_MASK
+                });
+                self.send(Work::Command(14, data));
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.graphs.autoscroll, "Autoscroll X");
+                ui.label("X window");
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut self.graphs.window)
+                            .range(0.1..=30.)
+                            .speed(0.1)
+                            .suffix(" s"),
+                    )
+                    .changed()
+                {
+                    self.window_text = self.graphs.window.to_string();
+                }
+            });
+            if derived_neutral {
+                ui.label("Independent movement scores; neutral is derived from the gated command. Values need not sum to 100%.");
+            }
+            self.graphs.show_confidences(ui, derived_neutral);
+        }
         if let Some(model) = &self.model {
             let size = ui.available_width().clamp(100., 1024.);
             model.draw(self.state.measured);
@@ -433,7 +535,7 @@ impl App {
             ui.label("Stop Angle Control to use Signals.");
             return;
         }
-        let streaming = self.runtime.mask != 0;
+        let streaming = self.runtime.mask & 63 != 0;
         let auto = self.runtime.mode == Mode::Auto;
         if auto {
             let name = self.active_name();
@@ -520,6 +622,12 @@ impl App {
     }
 
     fn subscribe(&mut self, mask: u8) {
+        let mask = mask
+            | if self.runtime.mode == Mode::Auto {
+                self.runtime.mask & signals::CONFIDENCE_MASK
+            } else {
+                0
+            };
         let mut data = if mask == 0 {
             profile::key(0, 0)
         } else if self.runtime.mode == Mode::Auto {

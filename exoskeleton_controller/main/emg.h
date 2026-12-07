@@ -83,11 +83,19 @@ typedef struct {
 } emg_profile_board;
 
 typedef struct {
+    bool enabled;
+    float maximum_angle;
+    uint16_t flexion_zero, flexion_maximum, extension_zero, extension_maximum;
+} emg_angle_confidence;
+
+typedef struct {
     emg_profile_board boards[2];
     unsigned board_mask;
-    uint16_t absolute_velocity_minimum;         // tenths of rad/s
-    uint8_t detector_type;                      // 0=Fourier, 1=LDA, 2=Neural, 3=Trees
+    uint16_t absolute_velocity_minimum; // tenths of rad/s
+    uint8_t detector_type; // 0=Fourier; 1-9=existing models; 10=On-Arm Dual Neural; 11=On-Arm Neutral Priority
     int16_t flexion_maximum, extension_minimum; // signed tenths of motor rad/s
+    uint16_t flexion_confidence, extension_confidence; // per mille, 0-999
+    emg_angle_confidence angle_confidence;
 } emg_profile_config;
 
 static inline emg_profile_decision emg_profile_combine(emg_profile_decision a,

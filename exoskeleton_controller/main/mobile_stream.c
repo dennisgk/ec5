@@ -14,6 +14,8 @@
 #define ENCODER_STREAM 10
 #define COMBINED_STREAM 11
 #define STREAMS 12
+#define CONFIDENCE_STREAM 12
+#define CONFIDENCE_MASK 64
 
 typedef struct {
     uint32_t time_ms;
@@ -31,12 +33,18 @@ typedef struct {
 static portMUX_TYPE guard = portMUX_INITIALIZER_UNLOCKED;
 static time_series series[STREAMS];
 static struct {
+    struct { uint32_t time_ms; float probability[3]; } points[POINTS];
+    unsigned read, count;
+    uint64_t last_us;
+} confidences;
+static struct {
     float power[FFT_BINS];
     uint8_t excluded[17];
     bool ready;
     uint64_t time_us;
 } spectra[2];
 static uint32_t point_interval = 4000, spectrum_interval;
+static uint32_t confidence_interval = 40000;
 static float raw_scale[2];
 static uint8_t mask, board_mask;
 static atomic_uint subscribed;
@@ -69,8 +77,10 @@ void mobile_stream_configure(uint8_t next_mask, unsigned selected_mask, unsigned
         }
     }
     point_interval = mtu >= 100 ? 4000 : mtu >= 50 ? 10000 : 40000;
+    confidence_interval = mtu >= 50 ? 40000 : 100000;
     spectrum_interval = mtu >= 100 ? 0 : mtu >= 50 ? 250000 : 1000000;
     memset(series, 0, sizeof(series));
+    memset(&confidences, 0, sizeof(confidences));
     if (board_mask == 3) {
         point_interval *= 2;
         spectrum_interval = mtu >= 100 ? 200000 : 2 * spectrum_interval;
@@ -167,6 +177,30 @@ void mobile_stream_record(unsigned stream, const void *record, uint32_t revision
     portEXIT_CRITICAL(&guard);
 }
 
+void mobile_stream_confidences(uint64_t time_us, const float probability[3], uint32_t revision)
+{
+    if (!(atomic_load(&subscribed) & CONFIDENCE_MASK)) {
+        return;
+    }
+    portENTER_CRITICAL(&guard);
+    if ((mask & CONFIDENCE_MASK) && revision == telemetry_epoch() &&
+        (!confidences.last_us || time_us < confidences.last_us ||
+         time_us - confidences.last_us >= confidence_interval)) {
+        if (time_us < confidences.last_us || time_us - confidences.last_us > 65535000) {
+            confidences.read = confidences.count = 0;
+        }
+        if (confidences.count == POINTS) {
+            confidences.read = (confidences.read + 1) % POINTS;
+            --confidences.count;
+        }
+        unsigned index = (confidences.read + confidences.count++) % POINTS;
+        confidences.points[index].time_ms = time_us / 1000;
+        memcpy(confidences.points[index].probability, probability, 3 * sizeof(float));
+        confidences.last_us = time_us;
+    }
+    portEXIT_CRITICAL(&guard);
+}
+
 void mobile_stream_poll(void)
 {
     unsigned wanted = mobile_stream_mask();
@@ -195,16 +229,28 @@ static bool prepare_batch(void)
     static unsigned next_stream;
     bool ready = false;
     portENTER_CRITICAL(&guard);
-    for (unsigned n = 0; n < STREAMS && !ready; ++n) {
-        unsigned stream = (next_stream + n) % STREAMS;
+    for (unsigned n = 0; n < STREAMS + 1 && !ready; ++n) {
+        unsigned stream = (next_stream + n) % (STREAMS + 1);
         unsigned board = stream % 2;
         unsigned kind = stream < ENCODER_STREAM ? stream / 2 : stream - ENCODER_STREAM + 5;
-        time_series *s = &series[stream];
-        if (kind == 3 ? !spectra[board].ready : !s->count) {
+        time_series *s = stream == CONFIDENCE_STREAM ? NULL : &series[stream];
+        if (kind == 7 ? !confidences.count : kind == 3 ? !spectra[board].ready : !s->count) {
             continue;
         }
         uint8_t *out = pending.bytes;
-        if (kind == 3) {
+        if (kind == 7) {
+            *out++ = confidences.count;
+            uint32_t base = confidences.points[confidences.read].time_ms;
+            write_u32(&out, base);
+            for (unsigned i = 0; i < confidences.count; ++i) {
+                unsigned index = (confidences.read + i) % POINTS;
+                write_u16(&out, confidences.points[index].time_ms - base);
+                for (unsigned c = 0; c < 3; ++c) {
+                    write_float(&out, confidences.points[index].probability[c]);
+                }
+            }
+            confidences.read = confidences.count = 0;
+        } else if (kind == 3) {
             memcpy(out, spectra[board].excluded, sizeof(spectra[board].excluded));
             out += sizeof(spectra[board].excluded);
             for (unsigned i = 0; i < FFT_BINS; ++i) {
@@ -233,7 +279,7 @@ static bool prepare_batch(void)
         pending.offset = 0;
         pending.size = out - pending.bytes;
         ++pending.id;
-        next_stream = (stream + 1) % STREAMS;
+        next_stream = (stream + 1) % (STREAMS + 1);
         ready = true;
     }
     portEXIT_CRITICAL(&guard);

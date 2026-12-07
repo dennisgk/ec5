@@ -1,5 +1,6 @@
 pub const MAX_PROFILES: u8 = 16;
 pub const MAX_BYTES: usize = 448;
+pub const MAX_DETECTOR: u8 = 11;
 pub const GAINS: [u8; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
 const SINGLE_VERSION: u8 = 2;
 const DOUBLE_VERSION: u8 = 3;
@@ -174,6 +175,13 @@ pub struct Profile {
     pub detector: u8,
     pub flexion_maximum: i16,
     pub extension_minimum: i16,
+    pub flexion_confidence: u16,
+    pub extension_confidence: u16,
+    pub angle_confidence: bool,
+    pub flexion_confidence_zero: u16,
+    pub flexion_confidence_maximum: u16,
+    pub extension_confidence_zero: u16,
+    pub extension_confidence_maximum: u16,
     pub board: u8,
     pub inputs: [Input; 2],
     pub absolute_velocity_minimum: i16,
@@ -194,6 +202,13 @@ impl Default for Profile {
             detector: 0,
             flexion_maximum: 0,
             extension_minimum: 0,
+            flexion_confidence: 500,
+            extension_confidence: 500,
+            angle_confidence: false,
+            flexion_confidence_zero: 400,
+            flexion_confidence_maximum: 700,
+            extension_confidence_zero: 700,
+            extension_confidence_maximum: 400,
             board: 0,
             inputs: Default::default(),
             absolute_velocity_minimum: 5,
@@ -209,15 +224,24 @@ impl Default for Profile {
 }
 
 pub fn supports_version(version: u8) -> bool {
-    (1..=6).contains(&version)
+    (1..=18).contains(&version)
 }
 
 impl Profile {
+    pub fn set_detector(&mut self, detector: u8) {
+        if detector != self.detector && (8..=11).contains(&detector) {
+            self.extension_confidence = 250;
+            self.flexion_confidence = 400;
+            self.angle_confidence = false;
+        }
+        self.detector = detector;
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         let name = self.name.trim();
         validate_name(name)?;
         if self.detector > 0 {
-            if self.detector > 3
+            if self.detector > MAX_DETECTOR
                 || !self.double
                 || !(0..=500).contains(&self.flexion_maximum)
                 || !(-500..=0).contains(&self.extension_minimum)
@@ -225,19 +249,39 @@ impl Profile {
                 || self.maximum_angle <= 0.
                 || self.maximum_angle > 180.
                 || self.resend_ms < 100
+                || self.flexion_confidence > 999
+                || self.extension_confidence > 999
+                || self.flexion_confidence_zero > 999
+                || self.flexion_confidence_maximum > 999
+                || self.extension_confidence_zero > 999
+                || self.extension_confidence_maximum > 999
             {
                 return Err(
-                    "Check learned profile velocity limits, maximum angle, and resend interval"
+                    "Check learned profile velocity limits, confidence thresholds, maximum angle, and resend interval"
                         .into(),
                 );
             }
-            let mut out = vec![3 + self.detector, name.len() as u8];
+            let version = if self.detector >= 6 {
+                7 + self.detector
+            } else {
+                3 + self.detector
+            };
+            let mut out = vec![version, name.len() as u8];
             out.extend(name.as_bytes());
             out.extend(self.flexion_maximum.to_le_bytes());
             out.extend(self.extension_minimum.to_le_bytes());
             out.extend(self.maximum_angle.to_le_bytes());
             out.push(u8::from(self.resend_enabled));
             out.extend(self.resend_ms.to_le_bytes());
+            if self.detector >= 6 {
+                out.extend(self.flexion_confidence.to_le_bytes());
+                out.extend(self.extension_confidence.to_le_bytes());
+                out.push(u8::from(self.angle_confidence));
+                out.extend(self.flexion_confidence_zero.to_le_bytes());
+                out.extend(self.flexion_confidence_maximum.to_le_bytes());
+                out.extend(self.extension_confidence_zero.to_le_bytes());
+                out.extend(self.extension_confidence_maximum.to_le_bytes());
+            }
             return Ok(out);
         }
         if self.board > 1 {
@@ -316,13 +360,34 @@ impl Profile {
             ..Self::default()
         };
         if version >= 4 {
-            profile.detector = version - 3;
+            profile.detector = if version >= 13 {
+                version - 7
+            } else if version >= 11 {
+                version - 5
+            } else {
+                version - 3
+            };
             profile.flexion_maximum = data.word()? as i16;
             profile.extension_minimum = data.word()? as i16;
             profile.maximum_angle = data.float()?;
             let enabled = data.byte()?;
             profile.resend_enabled = enabled != 0;
             profile.resend_ms = data.word()?;
+            if version >= 11 {
+                profile.flexion_confidence = data.word()?;
+                profile.extension_confidence = data.word()?;
+            }
+            if version >= 13 {
+                let enabled = data.byte()?;
+                if enabled > 1 {
+                    return Err("Invalid angle confidence flag".into());
+                }
+                profile.angle_confidence = enabled != 0;
+                profile.flexion_confidence_zero = data.word()?;
+                profile.flexion_confidence_maximum = data.word()?;
+                profile.extension_confidence_zero = data.word()?;
+                profile.extension_confidence_maximum = data.word()?;
+            }
             if !data.0.is_empty() || enabled > 1 || profile.name.trim() != profile.name {
                 return Err("Invalid learned profile fields".into());
             }
@@ -430,7 +495,7 @@ mod tests {
                 .split_whitespace()
                 .map(|byte| u8::from_str_radix(byte, 16).unwrap())
                 .collect();
-        for kind in 1..=3 {
+        for kind in 1..=7 {
             bytes[0] = 3 + kind;
             let mut profile = Profile {
                 name: "Learned".into(),
@@ -441,7 +506,17 @@ mod tests {
                 resend_enabled: true,
                 ..Profile::default()
             };
-            assert_eq!(profile.encode().unwrap(), bytes);
+            let mut encoded = bytes.clone();
+            if kind >= 6 {
+                encoded[0] = kind + 7;
+                encoded.extend(500u16.to_le_bytes());
+                encoded.extend(500u16.to_le_bytes());
+                encoded.push(0);
+                for value in [400u16, 700, 700, 400] {
+                    encoded.extend(value.to_le_bytes());
+                }
+            }
+            assert_eq!(profile.encode().unwrap(), encoded);
             assert_eq!(Profile::decode(&bytes).unwrap(), profile);
             assert!(Profile::decode(&bytes[..bytes.len() - 1]).is_err());
             profile.extension_minimum = 20;
@@ -450,6 +525,68 @@ mod tests {
             profile.flexion_maximum = -30;
             assert!(profile.encode().is_err());
         }
+    }
+
+    #[test]
+    fn dual_profiles_roundtrip_with_trained_thresholds() {
+        for kind in 8..=11 {
+            let mut profile = Profile {
+                name: "Dual".into(),
+                double: true,
+                ..Profile::default()
+            };
+            profile.set_detector(kind);
+            assert_eq!(profile.extension_confidence, 250);
+            assert_eq!(profile.flexion_confidence, 400);
+            let bytes = profile.encode().unwrap();
+            assert_eq!(bytes[0], kind + 7);
+            assert_eq!(Profile::decode(&bytes).unwrap(), profile);
+            assert!(Profile::decode(&bytes[..bytes.len() - 1]).is_err());
+        }
+    }
+
+    #[test]
+    fn directional_confidence_matches_firmware_and_preserves_legacy_defaults() {
+        let bytes: Vec<_> =
+            include_str!("../../exoskeleton_controller/tests/mobile_profile_confidence_vector.txt")
+                .split_whitespace()
+                .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+                .collect();
+        let mut profile = Profile::decode(&bytes).unwrap();
+        assert_eq!(profile.detector, 7);
+        assert_eq!(profile.flexion_confidence, 700);
+        assert_eq!(profile.extension_confidence, 650);
+        assert_eq!(
+            Profile::decode(&profile.encode().unwrap()).unwrap(),
+            profile
+        );
+        assert!(Profile::decode(&bytes[..bytes.len() - 1]).is_err());
+        profile.flexion_confidence = 1000;
+        assert!(profile.encode().is_err());
+    }
+
+    #[test]
+    fn angle_confidence_roundtrips_and_rejects_invalid_endpoints() {
+        let bytes: Vec<_> = include_str!(
+            "../../exoskeleton_controller/tests/mobile_profile_angle_confidence_vector.txt"
+        )
+        .split_whitespace()
+        .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+        .collect();
+        let mut profile = Profile::decode(&bytes).unwrap();
+        assert_eq!(profile.detector, 7);
+        assert!(profile.angle_confidence);
+        assert_eq!(profile.flexion_confidence_zero, 400);
+        assert_eq!(profile.flexion_confidence_maximum, 700);
+        assert_eq!(profile.extension_confidence_zero, 700);
+        assert_eq!(profile.extension_confidence_maximum, 400);
+        assert_eq!(profile.encode().unwrap(), bytes);
+        assert!(Profile::decode(&bytes[..bytes.len() - 1]).is_err());
+        profile.extension_confidence_maximum = 1000;
+        assert!(profile.encode().is_err());
+        let mut bad = bytes;
+        bad[24] = 2;
+        assert!(Profile::decode(&bad).is_err());
     }
 
     #[test]

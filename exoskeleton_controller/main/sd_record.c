@@ -7,8 +7,12 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "nvs.h"
+#include "record_name.h"
 #include "serial_frame.h"
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -38,9 +42,86 @@ static void put_time(uint8_t *out, uint64_t time)
     write_u32(&out, (uint32_t)(time >> 32));
 }
 
-static void path_for(uint32_t id, char path[64])
+static int path_for(uint32_t id, char path[64])
 {
-    snprintf(path, 64, DIRECTORY "/%08lx.bin", (unsigned long)id);
+    // Download credit requests repeatedly look up one ID. Avoid a directory
+    // traversal per BLE chunk while retaining validation of the opened header.
+    static uint32_t cached_id;
+    static char cached_path[64];
+    struct stat st;
+    if (id && id == cached_id && stat(cached_path, &st) == 0) {
+        memcpy(path, cached_path, sizeof(cached_path));
+        return 1;
+    }
+    DIR *directory = opendir(DIRECTORY);
+    if (!directory) {
+        return -1;
+    }
+    int found = 0;
+    struct dirent *entry;
+    while (true) {
+        errno = 0;
+        entry = readdir(directory);
+        if (!entry) {
+            if (errno) {
+                found = -1;
+            }
+            break;
+        }
+        uint32_t sequence, candidate;
+        if (record_name_parse(entry->d_name, &sequence, &candidate) && candidate == id) {
+            int length = snprintf(path, 64, DIRECTORY "/%s", entry->d_name);
+            found = length > 0 && length < 64 ? 1 : -1;
+            break;
+        }
+    }
+    closedir(directory);
+    if (found == 1) {
+        cached_id = id;
+        memcpy(cached_path, path, sizeof(cached_path));
+    }
+    return found;
+}
+
+static bool reserve_sequence(uint32_t *next)
+{
+    nvs_handle_t storage;
+    if (nvs_open("recordings", NVS_READWRITE, &storage) != ESP_OK) {
+        return false;
+    }
+    uint32_t last = 0;
+    esp_err_t status = nvs_get_u32(storage, "last_seq", &last);
+    DIR *directory = NULL;
+    bool good = status == ESP_OK || status == ESP_ERR_NVS_NOT_FOUND;
+    if (good) {
+        directory = opendir(DIRECTORY);
+        good = directory != NULL;
+    }
+    if (directory) {
+        struct dirent *entry;
+        while (true) {
+            errno = 0;
+            entry = readdir(directory);
+            if (!entry) {
+                good = errno == 0;
+                break;
+            }
+            uint32_t sequence, id;
+            if (record_name_parse(entry->d_name, &sequence, &id) && sequence > last) {
+                last = sequence;
+            }
+        }
+        closedir(directory);
+    }
+    good = good && last != UINT32_MAX;
+    if (good) {
+        *next = last + 1;
+        // Reserve durably BEFORE creating/admitting a recording. A failed
+        // start consumes its number; deleting a recording does not recycle it.
+        good = nvs_set_u32(storage, "last_seq", *next) == ESP_OK && nvs_commit(storage) == ESP_OK;
+    }
+    nvs_close(storage);
+    return good;
 }
 
 static void enqueue(const uint8_t item[SD_RECORD_ITEM])
@@ -134,16 +215,33 @@ uint8_t sd_record_start(unsigned slot, const mobile_profile *profile, uint64_t h
         return STATUS_INTERNAL;
     }
     char path[64];
-    struct stat st;
+    uint32_t sequence;
+    if (!reserve_sequence(&sequence)) {
+        return STATUS_STORAGE;
+    }
     for (unsigned attempt = 0; attempt < 16; ++attempt) {
         identifier = esp_random();
-        path_for(identifier, path);
-        if (identifier && stat(path, &st) && errno == ENOENT) {
+        int found = path_for(identifier, path);
+        if (found < 0) {
+            return STATUS_STORAGE;
+        }
+        if (identifier && !found) {
             break;
         }
         identifier = 0;
     }
-    if (!identifier || !(output = fopen(path, "w+b"))) {
+    char name[32];
+    if (!identifier || !record_name_format(name, sizeof(name), sequence, identifier)) {
+        return STATUS_STORAGE;
+    }
+    snprintf(path, sizeof(path), DIRECTORY "/%s", name);
+    int descriptor = open(path, O_CREAT | O_EXCL | O_RDWR, 0666);
+    if (descriptor < 0) {
+        return STATUS_STORAGE;
+    }
+    output = fdopen(descriptor, "w+b");
+    if (!output) {
+        close(descriptor);
         return STATUS_STORAGE;
     }
     setvbuf(output, NULL, _IOFBF, 4096);
@@ -295,7 +393,9 @@ uint8_t sd_record_info(uint32_t id, uint8_t reply[14])
         id = read_u32(bytes);
     }
     char path[64];
-    path_for(id, path);
+    if (path_for(id, path) != 1) {
+        return STATUS_STORAGE;
+    }
     FILE *file = fopen(path, "rb");
     uint8_t bytes[SD_RECORD_HEADER];
     if (!file) {
@@ -343,7 +443,9 @@ uint8_t sd_record_download(uint32_t id, uint32_t offset, unsigned credits)
     if (!download || download_id != id) {
         sd_record_download_close();
         char path[64];
-        path_for(id, path);
+        if (path_for(id, path) != 1) {
+            return STATUS_STORAGE;
+        }
         download = fopen(path, "rb");
         if (!download) {
             return STATUS_STORAGE;

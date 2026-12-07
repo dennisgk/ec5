@@ -12,6 +12,10 @@ cl /nologo /TC /std:c11 /W4 /WX /D_CRT_SECURE_NO_WARNINGS /I main main\learned_d
 if errorlevel 1 exit /b 1
 build\learned_detector_test.exe
 if errorlevel 1 exit /b 1
+cl /nologo /TC /std:c11 /W4 /WX /D_CRT_SECURE_NO_WARNINGS /I main main\record_name.c tests\record_name_test.c /Fo:build\ /Fe:build\record_name_test.exe
+if errorlevel 1 exit /b 1
+build\record_name_test.exe
+if errorlevel 1 exit /b 1
 cl /nologo /TC /std:c11 /W4 /WX /I main tests\capture_shared_test.c /Fo:build\capture_shared_test.obj /Fe:build\capture_shared_test.exe
 if errorlevel 1 exit /b 1
 build\capture_shared_test.exe

@@ -40,7 +40,7 @@ impl Runtime {
             || bytes[0] != 1
             || bytes[2] > 16
             || bytes[3] > 31
-            || bytes[10] > 63
+            || bytes[10] > 127
             || bytes[11] > 2
         {
             return Err("Invalid mobile mode record".into());
@@ -172,6 +172,18 @@ pub fn validate_settings(s: &[f32; 8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn runtime_accepts_confidence_subscription_without_accepting_unknown_bits() {
+        let mut bytes = [0; 20];
+        bytes[0] = 1;
+        bytes[1] = 2;
+        bytes[10] = 64;
+        assert_eq!(Runtime::decode(&bytes).unwrap().mask, 64);
+        bytes[10] = 127;
+        assert!(Runtime::decode(&bytes).is_ok());
+        bytes[10] = 128;
+        assert!(Runtime::decode(&bytes).is_err());
+    }
     #[test]
     fn commands_fit_minimum_att_and_identity_is_strict() {
         assert!(validate_settings(&[1., 1., 0., 120., 40., 720., 7200., 0.5]).is_ok());

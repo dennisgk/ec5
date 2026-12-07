@@ -35,6 +35,51 @@ boards with fixed trained preprocessing and signed flexion/extension velocity
 limits, with neutral detected onboard. See
 [learned profiles](../exoskeleton_controller/LEARNED_PROFILES.md) for settings,
 timing diagnostics, compatibility, and validation details.
+**Double EMG Neural 0001** is the separately trained 0001-only, 8-neuron model.
+It applies amplifier 16× / PGA 1× and hardware cutoffs 70.9/152 Hz on both boards.
+Create a profile of that type, set signed velocity limits, Save, and select it in
+Auto. Learned velocity limits default to zero, so setting them is required for
+nonzero movement output. Existing profile types remain available.
+**Double EMG Trees Other** is the newer direction-only model trained on the
+eleven `runs/other` recordings. It applies amplifier 4x / PGA 4x and 20-450 Hz
+hardware filtering. Set its positive flexion and negative extension velocities,
+Save, then select the profile on Auto. Neutral produces zero velocity; detected
+motion follows an S-curve from each direction's configured confidence threshold
+to full velocity at 100%. Separate flexion/extension thresholds default to 50%.
+At those defaults 75% confidence means half speed. Save and reapply the profile
+after changing thresholds. New saved profiles require firmware supporting
+profile version 13; existing version 9/11 profiles remain readable.
+**Double EMG Neural Other** adds the small 16-neuron network trained on those
+same eleven recordings. It uses the same hardware settings and confidence-based
+speed scaling as Trees Other, with separate flexion and extension velocity
+limits and independent thresholds. New saved profiles use version 14; existing
+version 10/12 profiles remain readable.
+Both Other types also offer **Use encoder angle for confidence thresholds**.
+Set each direction's threshold at 0 degrees and at the profile's Maximum angle;
+the ESP32 interpolates linearly from the calibrated measured encoder angle,
+then applies its existing sigmoid speed curve. Suggested defaults are flexion
+40% -> 70% and extension 70% -> 40%. Enable the option, Save and reapply the
+profile. Calibration and fresh motor feedback are required for angle mode.
+Auto also graphs Extension, Neutral and Flexion confidences for Trees and Neural
+profiles. Streaming starts with Auto and can be paused using **Stream confidences**.
+The plot includes Autoscroll X and X window controls, with a fixed 0-100% Y axis.
+Values come from the ESP32's smoothed classifier outputs before thresholding;
+the app does not calculate them or relay motor decisions. After reconnecting
+to an already-running Auto mode, enable the stream checkbox to resume the graph.
+The profile list also includes **Double EMG Dual Neural** and **Double EMG Dual
+Neural Neutral Priority**. Both use two separate 16-neuron movement networks;
+Neutral Priority adds the tested three-frame onset requirement and rejects
+commands below 5% of the configured direction velocity. Their default thresholds
+are extension 25% and flexion 40%; both use hardware gains 4x/4x and 20-450 Hz.
+Set velocity limits, Save, and select the profile in Auto. The confidence graph
+labels neutral as derived; the three plotted scores do not need to sum to 100%.
+These types require firmware supporting profile versions 15/16.
+The separate **Double EMG On-Arm Dual Neural** and **Double EMG On-Arm Neutral
+Priority** types are trained on `runs/onarm`, using two 24-neuron networks.
+They retain gains 4x/4x, 20-450 Hz hardware filtering, extension 25% / flexion 40%
+defaults, and existing graph/angle controls. Their profile versions are 17/18.
+The previous off-arm types and saved profiles remain available. Select the new
+type in Config, set velocities, Save, then select it in Auto after calibration.
 Double EMG uses both inputs with opposite velocity signs and shares its
 Advanced Settings. **Absolute Velocity Minimum** blocks small net velocities
 after the two signed velocities are added. In Auto,
@@ -65,7 +110,14 @@ The graph shows both raw EMGs in mV and the manual value, with independent
 Autoscroll X / Autoscroll Y switches and an X window in seconds.
 
 Full-rate EMG and manual-input events are written continuously to
-`/sdcard/records/<id>.bin`. The live graph uses the reduced Signals preview;
+`/sdcard/records/0001_<id>.bin`, then `0002_<id>.bin`, and so on. Prefixes are
+decimal, at least four digits, and expand beyond 9999. The firmware durably
+reserves the next number in ESP32 NVS before starting and also checks the largest
+existing SD prefix. Restarting or deleting a recording does not reuse its number;
+failed starts can leave gaps. Erasing NVS and deleting the SD history removes
+that ordering history. Exhaustion at uint32 maximum fails rather than wrapping.
+Existing `<id>.bin` files remain downloadable and are not renamed retrospectively.
+The live graph uses the reduced Signals preview;
 preview gaps do not imply gaps in the saved recording. Manual events receive
 ESP32 timestamps on arrival and retain the host input elapsed time as well.
 BLE input latency remains, but both recorded event types use the **same LP

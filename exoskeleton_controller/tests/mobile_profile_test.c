@@ -58,18 +58,20 @@ int main(int argc, char **argv)
     test_combined_velocity();
     uint8_t learned[MOBILE_PROFILE_BYTES];
     size_t learned_size = fixture("tests/mobile_profile_learned_vector.txt", learned);
-    for (unsigned kind = 1; kind <= 3; ++kind) {
+    for (unsigned kind = 1; kind <= 7; ++kind) {
         learned[0] = (uint8_t)(3 + kind);
         mobile_profile_settings decoded;
         assert(mobile_profile_decode(learned, learned_size, &decoded));
         assert(decoded.emg.detector_type == kind && decoded.emg.board_mask == 3);
         assert(decoded.emg.flexion_maximum == 30 && decoded.emg.extension_minimum == -20);
+        assert(decoded.emg.flexion_confidence == 500 && decoded.emg.extension_confidence == 500);
+        assert(!decoded.emg.angle_confidence.enabled);
         assert(decoded.maximum_angle == 120 && decoded.resend_ms == 1000);
         for (unsigned b = 0; b < 2; ++b) {
-            assert(decoded.emg.boards[b].hardware.ina_gain == 16);
-            assert(decoded.emg.boards[b].hardware.adc_gain == 1);
-            assert(decoded.emg.boards[b].hardware.high_pass == 200);
-            assert(decoded.emg.boards[b].hardware.low_pass == 4500);
+            assert(decoded.emg.boards[b].hardware.ina_gain == (kind >= 6 ? 4 : 16));
+            assert(decoded.emg.boards[b].hardware.adc_gain == (kind >= 6 ? 4 : 1));
+            assert(decoded.emg.boards[b].hardware.high_pass == (kind == 5 ? 709 : 200));
+            assert(decoded.emg.boards[b].hardware.low_pass == (kind == 5 ? 1520 : 4500));
         }
         assert(!mobile_profile_decode(learned, learned_size - 1, &decoded));
         learned[11] = 20;
@@ -78,6 +80,39 @@ int main(int argc, char **argv)
         learned[11] = 0xec;
         learned[12] = 0xff;
     }
+    uint8_t confidence[MOBILE_PROFILE_BYTES];
+    size_t confidence_size = fixture("tests/mobile_profile_confidence_vector.txt", confidence);
+    mobile_profile_settings confidence_settings;
+    for (unsigned version = 11; version <= 12; ++version) {
+        confidence[0] = (uint8_t)version;
+        assert(mobile_profile_decode(confidence, confidence_size, &confidence_settings));
+        assert(confidence_settings.emg.detector_type == version - 5);
+        assert(confidence_settings.emg.flexion_confidence == 700);
+        assert(confidence_settings.emg.extension_confidence == 650);
+        assert(confidence_settings.emg.boards[0].hardware.ina_gain == 4);
+        assert(!mobile_profile_decode(confidence, confidence_size - 1, &confidence_settings));
+    }
+    confidence[confidence_size - 2] = 0xe8;
+    confidence[confidence_size - 1] = 0x03;
+    assert(!mobile_profile_decode(confidence, confidence_size, &confidence_settings));
+    uint8_t angle_confidence[MOBILE_PROFILE_BYTES];
+    size_t angle_size = fixture("tests/mobile_profile_angle_confidence_vector.txt", angle_confidence);
+    for (unsigned version = 13; version <= 18; ++version) {
+        angle_confidence[0] = (uint8_t)version;
+        assert(mobile_profile_decode(angle_confidence, angle_size, &confidence_settings));
+        const emg_angle_confidence *a = &confidence_settings.emg.angle_confidence;
+        assert(confidence_settings.emg.detector_type == version - 7);
+        assert(a->enabled && a->maximum_angle == 120);
+        assert(a->flexion_zero == 400 && a->flexion_maximum == 700);
+        assert(a->extension_zero == 700 && a->extension_maximum == 400);
+        assert(!mobile_profile_decode(angle_confidence, angle_size - 1, &confidence_settings));
+    }
+    angle_confidence[24] = 2;
+    assert(!mobile_profile_decode(angle_confidence, angle_size, &confidence_settings));
+    angle_confidence[24] = 1;
+    angle_confidence[angle_size - 2] = 0xe8;
+    angle_confidence[angle_size - 1] = 0x03;
+    assert(!mobile_profile_decode(angle_confidence, angle_size, &confidence_settings));
     uint8_t data[MOBILE_PROFILE_BYTES];
     size_t size = fixture("tests/mobile_profile_vector.txt", data);
     mobile_profile_settings settings;

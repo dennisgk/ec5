@@ -105,7 +105,7 @@ static uint8_t read_profile(const uint8_t *p, uint8_t *reply, size_t *size)
     return STATUS_OK;
 }
 
-static uint8_t enable_auto(const uint8_t *p)
+static uint8_t enable_auto(const uint8_t *p, unsigned mtu)
 {
     uint32_t token = control_stop_token();
     angle_state a = angle_snapshot();
@@ -132,6 +132,8 @@ static uint8_t enable_auto(const uint8_t *p)
     if (status) {
         emg_resend_parameters(0, 0);
         emg_resend_parameters(1, 0);
+    } else if (emg_detector_status().kind >= 2) {
+        mobile_stream_configure(64, profile_board_mask, mtu);
     }
     return status;
 }
@@ -140,7 +142,7 @@ static uint8_t subscribe(const uint8_t *p, unsigned mtu, uint8_t *reply, size_t 
 {
     angle_state a = angle_snapshot();
     uint8_t mask = p[5];
-    if (mask & ~63u) {
+    if (mask & ~127u) {
         return STATUS_INVALID;
     }
     if (!mask) {
@@ -253,7 +255,7 @@ uint8_t mobile_command(uint8_t op, const uint8_t *p, size_t n, unsigned mtu, uin
         return STATUS_OK;
     }
     case 13:
-        return n == 5 ? enable_auto(p) : STATUS_INVALID;
+        return n == 5 ? enable_auto(p, mtu) : STATUS_INVALID;
     case 14:
         return n == 6 ? subscribe(p, mtu, reply, reply_size) : STATUS_INVALID;
     case 15: {

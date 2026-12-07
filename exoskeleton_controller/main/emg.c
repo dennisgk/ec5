@@ -1,6 +1,7 @@
 #include "emg.h"
 #include "capture_bridge.h"
 #include "controller.h"
+#include "control.h"
 #include "emg_signal.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -43,6 +44,8 @@ static uint16_t profile_velocity_minimum;
 static learned_detector learned;
 static uint8_t learned_kind;
 static int16_t learned_flexion, learned_extension;
+static uint16_t learned_flexion_confidence = 500, learned_extension_confidence = 500;
+static emg_angle_confidence learned_angle_confidence;
 static uint32_t learned_generation;
 static emg_profile_decision learned_decision;
 static emg_detector_diagnostics learned_diagnostics;
@@ -274,9 +277,16 @@ static void processing_task(void *unused)
         portENTER_CRITICAL(&state_lock);
         uint32_t next_generation = learned_generation;
         uint8_t kind = learned_kind;
+        uint16_t flexion_confidence = learned_flexion_confidence;
+        uint16_t extension_confidence = learned_extension_confidence;
+        emg_angle_confidence angle_confidence = learned_angle_confidence;
         portEXIT_CRITICAL(&state_lock);
         if (generation != next_generation) {
             learned_configure(&learned, kind);
+            if (kind >= 6) {
+                learned_set_confidences(&learned, extension_confidence / 1000.0f,
+                                        flexion_confidence / 1000.0f);
+            }
             generation = next_generation;
         }
         for (unsigned b = 0; b < 2; ++b) {
@@ -431,20 +441,46 @@ static void processing_task(void *unused)
         }
         if (kind) {
             int64_t start = esp_timer_get_time();
+            bool encoder_ready = true;
+            bool decision_due = learned.next_frame && learned.latest[0] >= learned.next_frame &&
+                                learned.latest[1] >= learned.next_frame;
+            if (kind >= 6 && angle_confidence.enabled && decision_due) {
+                angle_state position = angle_snapshot();
+                motor_feedback feedback = controller_feedback();
+                uint64_t now = (uint64_t)esp_timer_get_time();
+                encoder_ready = position.calibrated && feedback.valid &&
+                                now >= feedback.time_us && now - feedback.time_us < 100000;
+                if (encoder_ready) {
+                    float extension = learned_angle_threshold(position.measured,
+                        angle_confidence.maximum_angle, angle_confidence.extension_zero / 1000.0f,
+                        angle_confidence.extension_maximum / 1000.0f);
+                    float flexion = learned_angle_threshold(position.measured,
+                        angle_confidence.maximum_angle, angle_confidence.flexion_zero / 1000.0f,
+                        angle_confidence.flexion_maximum / 1000.0f);
+                    encoder_ready = learned_set_confidences(&learned, extension, flexion);
+                }
+            }
             bool updated = learned_poll(&learned);
             uint32_t elapsed = (uint32_t)(esp_timer_get_time() - start);
             emg_detection_record record = {0};
+            bool publish_confidences = false;
+            uint32_t decision_revision = 0;
             portENTER_CRITICAL(&state_lock);
             if (generation == learned_generation) {
+                publish_confidences = updated && learned.result.ready;
+                decision_revision = telemetry_epoch();
                 learned_diagnostics.kind = kind;
-                learned_diagnostics.ready = learned.result.ready;
+                learned_diagnostics.ready = learned.result.ready && encoder_ready;
                 learned_diagnostics.frames = learned.result.frames;
                 learned_diagnostics.resets = learned.result.resets;
                 if (elapsed > learned_diagnostics.maximum_us) {
                     learned_diagnostics.maximum_us = elapsed;
                 }
-                if (!learned.result.ready) {
+                if (!learned.result.ready || !encoder_ready) {
                     learned_decision.valid = false;
+                    if (updated && learned.result.ready) {
+                        record = (emg_detection_record){learned.result.time_us, learned.result.frames, 0, 0, 0};
+                    }
                 } else if (updated) {
                     float velocity = learned_velocity(learned.result.command, learned_flexion,
                                                       learned_extension);
@@ -456,8 +492,12 @@ static void processing_task(void *unused)
                 }
             }
             portEXIT_CRITICAL(&state_lock);
+            if (publish_confidences) {
+                mobile_stream_confidences(learned.result.time_us, learned.result.probability,
+                                          decision_revision);
+            }
             if (record.frame) {
-                mobile_stream_record(8, &record, telemetry_epoch());
+                mobile_stream_record(8, &record, decision_revision);
             }
         }
         portENTER_CRITICAL(&state_lock);
@@ -762,6 +802,16 @@ uint8_t emg_ignore_adjust(bool enabled, unsigned count, const ignore_range *rang
 
 static uint8_t profile_apply(const emg_profile_config *profile, bool raw_only)
 {
+    const emg_angle_confidence *a = &profile->angle_confidence;
+    if (profile->detector_type > learned_model_count ||
+        (profile->detector_type >= 6 &&
+         (profile->flexion_confidence > 999 || profile->extension_confidence > 999 ||
+          (a->enabled && (!isfinite(a->maximum_angle) || a->maximum_angle <= 0 ||
+                          a->maximum_angle > 180 || a->flexion_zero > 999 ||
+                          a->flexion_maximum > 999 || a->extension_zero > 999 ||
+                          a->extension_maximum > 999))))) {
+        return STATUS_INVALID;
+    }
     uint8_t excluded[2][17] = {{0}};
     configuration_job job = {.boards = {emg_board(0), emg_board(1)},
                              .verify_mask = profile->board_mask,
@@ -801,6 +851,9 @@ static uint8_t profile_apply(const emg_profile_config *profile, bool raw_only)
     learned_kind = raw_only ? 0 : profile->detector_type;
     learned_flexion = profile->flexion_maximum;
     learned_extension = profile->extension_minimum;
+    learned_flexion_confidence = profile->flexion_confidence;
+    learned_extension_confidence = profile->extension_confidence;
+    learned_angle_confidence = profile->angle_confidence;
     learned_diagnostics = (emg_detector_diagnostics){.kind = learned_kind};
     for (unsigned b = 0; b < 2; ++b) {
         if (!(profile_board_mask & (1u << b))) {

@@ -357,7 +357,13 @@ fn profile_summary(slot: u8, bytes: &[u8]) -> Result<Summary, String> {
         revision,
         name: name.into(),
         double: bytes[4] >= 3,
-        detector: bytes[4].saturating_sub(3),
+        detector: bytes[4].saturating_sub(if bytes[4] >= 13 {
+            7
+        } else if bytes[4] >= 11 {
+            5
+        } else {
+            3
+        }),
     })
 }
 
@@ -701,7 +707,7 @@ async fn worker(
             Work::Command(op, data) => match &mut link {
                 Some(active) => active.send(op, &data, &events).await.and_then(|reply| {
                     if op == 19 {
-                        if reply.len() != 14 || reply[0] > 3 || reply[1] > 1 {
+                        if reply.len() != 14 || reply[0] > profile::MAX_DETECTOR || reply[1] > 1 {
                             return Err("Invalid detector timing response; update firmware".into());
                         }
                         let word = |offset| {

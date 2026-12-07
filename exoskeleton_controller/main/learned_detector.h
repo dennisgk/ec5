@@ -26,11 +26,19 @@ typedef struct {
     float twiddle_im[LEARNED_MAX_WINDOW / 2], hann_energy;
     float real[LEARNED_MAX_WINDOW], imaginary[LEARNED_MAX_WINDOW];
     float window[LEARNED_MAX_WINDOW], features[LEARNED_FEATURES];
-    float selected[LEARNED_SELECTED], hidden[16], posterior[3];
+    float feature_ema[LEARNED_FEATURES];
+    bool feature_ema_ready;
+    float selected[LEARNED_SELECTED], hidden[24], second[12], posterior[3];
+    float confidence[3];
+    int8_t pending_direction;
+    uint8_t pending_frames;
     learned_result result;
 } learned_detector;
 
 void learned_configure(learned_detector *state, unsigned kind);
+bool learned_set_confidences(learned_detector *state, float extension, float flexion);
+float learned_confidence_speed(float confidence, float threshold);
+float learned_angle_threshold(float degrees, float maximum_degrees, float at_zero, float at_maximum);
 float learned_push(learned_detector *state, unsigned board, float millivolts, uint64_t time_us,
                    uint32_t sequence);
 bool learned_poll(learned_detector *state);

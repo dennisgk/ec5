@@ -113,7 +113,7 @@ static bool decode_board(const uint8_t **cursor, const uint8_t *end, emg_profile
 
 bool mobile_profile_decode(const uint8_t *data, size_t size, mobile_profile_settings *s)
 {
-    if (size < 2 || size > MOBILE_PROFILE_BYTES || data[0] < 1 || data[0] > 6 ||
+    if (size < 2 || size > MOBILE_PROFILE_BYTES || data[0] < 1 || data[0] > 18 ||
         data[1] > size - 2 || !valid_name(data + 2, data[1])) {
         return false;
     }
@@ -121,14 +121,36 @@ bool mobile_profile_decode(const uint8_t *data, size_t size, mobile_profile_sett
     const uint8_t *p = data + 2 + data[1], *end = data + size;
     *s = (mobile_profile_settings){0};
     if (version >= 4) {
-        if (end - p != 11) {
+        if (end - p != (version >= 13 ? 24 : version >= 11 ? 15 : 11)) {
             return false;
         }
-        s->emg.detector_type = (uint8_t)(version - 3);
+        s->emg.detector_type = (uint8_t)(version >= 13 ? version - 7 : version >= 11 ? version - 5 : version - 3);
+        s->emg.flexion_confidence = version >= 11 ? read_u16(p + 11) : 500;
+        s->emg.extension_confidence = version >= 11 ? read_u16(p + 13) : 500;
+        if (s->emg.flexion_confidence > 999 || s->emg.extension_confidence > 999) {
+            return false;
+        }
         s->emg.board_mask = 3;
         s->emg.flexion_maximum = (int16_t)read_u16(p);
         s->emg.extension_minimum = (int16_t)read_u16(p + 2);
         s->maximum_angle = read_float(p + 4);
+        if (version >= 13) {
+            if (p[15] > 1) {
+                return false;
+            }
+            s->emg.angle_confidence = (emg_angle_confidence){
+                .enabled = p[15] != 0,
+                .maximum_angle = s->maximum_angle,
+                .flexion_zero = read_u16(p + 16),
+                .flexion_maximum = read_u16(p + 18),
+                .extension_zero = read_u16(p + 20),
+                .extension_maximum = read_u16(p + 22)};
+            const emg_angle_confidence *a = &s->emg.angle_confidence;
+            if (a->flexion_zero > 999 || a->flexion_maximum > 999 ||
+                a->extension_zero > 999 || a->extension_maximum > 999) {
+                return false;
+            }
+        }
         uint16_t interval = read_u16(p + 9);
         if (s->emg.flexion_maximum < 0 || s->emg.flexion_maximum > 500 ||
             s->emg.extension_minimum > 0 || s->emg.extension_minimum < -500 || p[8] > 1 ||
@@ -138,8 +160,10 @@ bool mobile_profile_decode(const uint8_t *data, size_t size, mobile_profile_sett
         }
         s->resend_ms = p[8] ? interval : 0;
         for (unsigned b = 0; b < 2; ++b) {
-            s->emg.boards[b].hardware =
-                (board_config){.ina_gain = 16, .adc_gain = 1, .high_pass = 200, .low_pass = 4500};
+            s->emg.boards[b].hardware = (board_config){.ina_gain = version >= 9 ? 4 : 16,
+                                                       .adc_gain = version >= 9 ? 4 : 1,
+                                                       .high_pass = version == 8 ? 709 : 200,
+                                                       .low_pass = version == 8 ? 1520 : 4500};
             s->emg.boards[b].processing = (processing_config){
                 .integration_ms = 100, .hop = 128, .window = 1, .remove_mean = true};
             s->emg.boards[b].curve = (emg_detection_config){.threshold = 0.001f, .maximum = 0.01f};

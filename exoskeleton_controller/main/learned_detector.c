@@ -10,11 +10,18 @@ static const unsigned spectral_lag[3] = {5, 12, 25};
 void learned_configure(learned_detector *s, unsigned kind)
 {
     memset(s, 0, sizeof(*s));
-    if (kind < 1 || kind > 3) {
+    if (kind < 1 || kind > learned_model_count) {
         return;
     }
     s->kind = kind;
     s->model = &learned_models[kind - 1];
+    for (unsigned c = 0; c < 3; ++c) {
+        s->confidence[c] = s->model->confidence;
+    }
+    if (s->model->dual_heads) {
+        s->confidence[0] = s->model->extension_confidence;
+        s->confidence[2] = s->model->flexion_confidence;
+    }
     s->posterior[1] = 1;
     for (unsigned i = 0; i < s->model->window; ++i) {
         s->hann[i] = (float)(0.5 - 0.5 * cos(6.283185307179586 * i / (s->model->window - 1)));
@@ -26,11 +33,50 @@ void learned_configure(learned_detector *s, unsigned kind)
     }
 }
 
+bool learned_set_confidences(learned_detector *s, float extension, float flexion)
+{
+    if (!s->model || !isfinite(extension) || !isfinite(flexion) ||
+        extension < 0 || extension >= 1 || flexion < 0 || flexion >= 1) {
+        return false;
+    }
+    s->confidence[0] = extension;
+    s->confidence[2] = flexion;
+    return true;
+}
+
+float learned_angle_threshold(float degrees, float maximum_degrees, float at_zero, float at_maximum)
+{
+    if (!isfinite(degrees) || !isfinite(maximum_degrees) || maximum_degrees <= 0 ||
+        !isfinite(at_zero) || !isfinite(at_maximum) || at_zero < 0 || at_zero >= 1 ||
+        at_maximum < 0 || at_maximum >= 1) {
+        return NAN;
+    }
+    float fraction = fminf(1, fmaxf(0, degrees / maximum_degrees));
+    return at_zero + fraction * (at_maximum - at_zero);
+}
+
+float learned_confidence_speed(float confidence, float threshold)
+{
+    if (!isfinite(confidence) || !isfinite(threshold) || threshold < 0 || threshold >= 1 ||
+        confidence <= threshold) {
+        return 0;
+    }
+    if (confidence >= 1) {
+        return 1;
+    }
+    float x = (confidence - threshold) / (1 - threshold);
+    // Logistic steepness 8, normalized so the two endpoints are exactly 0 and 1.
+    float logistic = 1 / (1 + expf(-8 * (x - 0.5f)));
+    return fminf(1, fmaxf(0, (logistic - 0.01798620996f) / 0.96402758008f));
+}
+
 static void restart(learned_detector *s, uint64_t cutoff)
 {
     unsigned kind = s->kind;
     uint32_t resets = s->result.resets + 1;
+    float extension = s->confidence[0], flexion = s->confidence[2];
     learned_configure(s, kind);
+    learned_set_confidences(s, extension, flexion);
     s->result.resets = resets;
     s->cutoff = cutoff;
 }
@@ -171,9 +217,70 @@ static bool channel_features(learned_detector *s, unsigned b)
     return true;
 }
 
+static void classify_dual(learned_detector *s)
+{
+    const learned_model *m = s->model;
+    for (unsigned j = 0; j < LEARNED_SELECTED; ++j) {
+        s->selected[j] = (s->features[m->features[j]] - m->mean[j]) / m->scale[j];
+    }
+    for (unsigned head = 0; head < 2; ++head) {
+        const learned_binary_head *network = &m->dual_heads[head];
+        float score = network->output_bias;
+        for (unsigned h = 0; h < network->hidden; ++h) {
+            float value = network->hidden_bias[h];
+            for (unsigned j = 0; j < LEARNED_SELECTED; ++j) {
+                value += s->selected[j] * network->hidden_weights[j * network->hidden + h];
+            }
+            score += tanhf(value) * network->output_weights[h];
+        }
+        unsigned c = head == 0 ? 0 : 2;
+        float probability = 1 / (1 + expf(-score));
+        s->posterior[c] += m->smoothing * (probability - s->posterior[c]);
+        s->result.probability[c] = s->posterior[c];
+    }
+    float command = learned_confidence_speed(s->posterior[2], s->confidence[2]) -
+                    learned_confidence_speed(s->posterior[0], s->confidence[0]);
+    if (m->onset_frames > 1) {
+        int direction = command >= .05f ? 1 : command <= -.05f ? -1 : 0;
+        if (!direction) {
+            s->pending_direction = 0;
+            s->pending_frames = 0;
+        } else if (direction != s->pending_direction) {
+            s->pending_direction = (int8_t)direction;
+            s->pending_frames = 1;
+        } else if (s->pending_frames < m->onset_frames) {
+            ++s->pending_frames;
+        }
+        if (!direction || s->pending_frames < m->onset_frames) {
+            command = 0;
+        }
+    }
+    s->result.ready = isfinite(command) && isfinite(s->posterior[0]) && isfinite(s->posterior[2]);
+    s->result.command = s->result.ready ? command : 0;
+    // Diagnostic neutral evidence from the actual gated command. These three
+    // scores are independent/derived and deliberately do not sum to one.
+    s->result.probability[1] = 1 - fabsf(s->result.command);
+}
+
 void learned_classify(learned_detector *s)
 {
     const learned_model *m = s->model;
+    if (m->feature_smoothing > 0) {
+        for (unsigned j = 0; j < LEARNED_FEATURES; ++j) {
+            if (!s->feature_ema_ready) {
+                s->feature_ema[j] = s->features[j];
+            } else {
+                s->feature_ema[j] += m->feature_smoothing *
+                                     (s->features[j] - s->feature_ema[j]);
+            }
+            s->features[j] = s->feature_ema[j];
+        }
+        s->feature_ema_ready = true;
+    }
+    if (m->dual_heads) {
+        classify_dual(s);
+        return;
+    }
     float score[3] = {m->bias[0], m->bias[1], m->bias[2]};
     float magnitude = m->magnitude_bias;
     for (unsigned j = 0; j < LEARNED_SELECTED; ++j) {
@@ -187,8 +294,23 @@ void learned_classify(learned_detector *s)
                 value += s->selected[j] * m->hidden_weights[j * m->hidden + h];
             }
             s->hidden[h] = tanhf(value);
+        }
+        const float *activation = s->hidden;
+        unsigned width = m->hidden;
+        if (m->hidden_second) {
+            for (unsigned h = 0; h < m->hidden_second; ++h) {
+                float value = m->second_bias[h];
+                for (unsigned j = 0; j < m->hidden; ++j) {
+                    value += s->hidden[j] * m->second_weights[j * m->hidden_second + h];
+                }
+                s->second[h] = tanhf(value);
+            }
+            activation = s->second;
+            width = m->hidden_second;
+        }
+        for (unsigned h = 0; h < width; ++h) {
             for (unsigned c = 0; c < 3; ++c) {
-                score[c] += s->hidden[h] * m->weights[h * 3 + c];
+                score[c] += activation[h] * m->weights[h * 3 + c];
             }
         }
     } else if (m->trees) {
@@ -221,9 +343,14 @@ void learned_classify(learned_detector *s)
             best = c;
         }
     }
-    s->result.command = best == 1 || s->posterior[best] < m->confidence
+    float speed = m->direction_only ? 1 : fminf(1, fmaxf(0.05f, magnitude));
+    float threshold = m->confidence_velocity ? s->confidence[best] : m->confidence;
+    if (m->confidence_velocity) {
+        speed = learned_confidence_speed(s->posterior[best], threshold);
+    }
+    s->result.command = best == 1 || s->posterior[best] < threshold
                             ? 0
-                            : (best == 2 ? 1 : -1) * fminf(1, fmaxf(0.05f, magnitude));
+                            : (best == 2 ? 1 : -1) * speed;
     s->result.ready = isfinite(s->result.command);
     if (!s->result.ready) {
         s->result.command = 0;

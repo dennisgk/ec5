@@ -23,3 +23,7 @@ Thumbs.db
 *.blend[0-9]*
 __pycache__/
 *.py[cod]
+
+# Local recordings and training experiments (kept on disk)
+/runs/
+/work/

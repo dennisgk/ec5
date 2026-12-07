@@ -183,6 +183,39 @@ weighted integral mV·s, detection peak mV²/Hz, or encoder radians. Detection
 points also contain mapped velocity f32 rad/s and detected flag u8. Preview
 shows the hypothetical velocity. Encoder samples require fresh CAN feedback.
 
+### Auto confidence stream
+
+Subscription bit 6 (`0x40`) enables learned class confidences. A successful Auto
+start for a Trees or Neural profile enables this bit by default. The Auto page
+can pause/resume it without disabling Auto. Signals subscriptions preserve this
+bit while Auto is active. Stop, profile changes and BLE disconnect clear the
+subscription; reconnecting to persistent Auto can resume it using the checkbox.
+
+Kind 7 has one source, without an EMG board bit. The existing fragmentation and
+epoch header remains unchanged. Its little-endian payload is count u8 (1-16),
+base device time u32 milliseconds, then count records of offset u16 milliseconds
+and three float32 values in **extension, neutral, flexion** order. Payload size
+must be exactly `5 + 14 * count`. These are the ESP32's smoothed classifier
+outputs before confidence gating, encoder-dependent thresholds and speed mapping.
+They are model scores, not calibrated probabilities of physical intent.
+
+A dedicated fixed 16-record ring retains recent values and overwrites the
+oldest under congestion. Updates are limited to 25 Hz, or 10 Hz at minimum ATT
+MTU. Only the BLE task serializes/fragments/sends. The acquisition/DSP path copies
+three floats into the bounded queue and performs no allocation or network calls.
+Rust validates lengths/finite ranges, plots all classes on 0-100% axes, breaks
+lines across gaps and bounds its history. This does not change motor decisions.
+
+Learned profile formats through versions 17/18, including confidence thresholds
+and angle-dependent endpoints, are documented in `LEARNED_PROFILES.md`.
+Dual Neural profiles (15/16) send independent extension/flexion scores. Their
+neutral field is `1 - abs(gated_command)` after onset confirmation. The three
+fields are bounded individually by 0..1 but need not sum to one. Earlier models
+retain their smoothed three-class outputs. The wire payload and epoch handling
+are unchanged. The mobile UI labels this third line "Neutral (derived)".
+On-arm models use versions 17/18 with the same layout and confidence semantics;
+they append model IDs 10/11 and preserve all earlier profiles and model IDs.
+
 ## Angle loop
 
 The motor task computes position feedback at 100 Hz. BLE Stop also latches a
