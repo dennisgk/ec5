@@ -221,7 +221,7 @@ impl App {
                     }
                 }
                 ble::Event::ProfileLoaded(summary, profile) => {
-                    if summary.slot == 0x80 {
+                    if summary.slot == profile::ACTIVE_PROFILE_SLOT {
                         if self.runtime.mode == protocol::Mode::Auto
                             && self.active_lookup == Some((self.runtime.slot, summary.revision))
                         {

@@ -38,7 +38,7 @@ impl Runtime {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() != 20
             || bytes[0] != 1
-            || bytes[2] > 16
+            || bytes[2] > crate::profile::MAX_PROFILES
             || bytes[3] > 31
             || bytes[10] > 127
             || bytes[11] > 2
@@ -182,6 +182,18 @@ mod tests {
         bytes[10] = 127;
         assert!(Runtime::decode(&bytes).is_ok());
         bytes[10] = 128;
+        assert!(Runtime::decode(&bytes).is_err());
+    }
+    #[test]
+    fn runtime_accepts_saved_slot_128_and_rejects_special_or_out_of_range_slots() {
+        let mut bytes = [0; 20];
+        bytes[0] = 1;
+        bytes[1] = 2;
+        bytes[2] = 128;
+        assert!(Runtime::decode(&bytes).is_ok());
+        bytes[2] = 129;
+        assert!(Runtime::decode(&bytes).is_err());
+        bytes[2] = crate::profile::ACTIVE_PROFILE_SLOT;
         assert!(Runtime::decode(&bytes).is_err());
     }
     #[test]

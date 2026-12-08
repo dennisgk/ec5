@@ -78,6 +78,13 @@ The separate **Double EMG On-Arm Dual Neural** and **Double EMG On-Arm Neutral
 Priority** types are trained on `runs/onarm`, using two 24-neuron networks.
 They retain gains 4x/4x, 20-450 Hz hardware filtering, extension 25% / flexion 40%
 defaults, and existing graph/angle controls. Their profile versions are 17/18.
+
+**Double EMG Weighted Dual Blend** combines two distinct dual-network detector
+types with adjustable weights. Select A/B and their weights in the profile
+editor, then set the shared velocity limits and confidence thresholds. Each
+type keeps its onset policy; final signed outputs are averaged by weight before
+velocity limits apply. The catalog now supports 128 saved profiles. Update both
+firmware and mobile for profile version 19 and the new active-profile read ID.
 The previous off-arm types and saved profiles remain available. Select the new
 type in Config, set velocities, Save, then select it in Auto after calibration.
 Double EMG uses both inputs with opposite velocity signs and shares its

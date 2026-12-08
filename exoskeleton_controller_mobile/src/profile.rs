@@ -1,6 +1,15 @@
-pub const MAX_PROFILES: u8 = 16;
+pub const MAX_PROFILES: u8 = 128;
+pub const ACTIVE_PROFILE_SLOT: u8 = 0xff;
+const _: () = assert!(ACTIVE_PROFILE_SLOT > MAX_PROFILES);
 pub const MAX_BYTES: usize = 448;
-pub const MAX_DETECTOR: u8 = 11;
+pub const MAX_DETECTOR: u8 = 12;
+pub const BLEND_DETECTOR: u8 = 12;
+pub const DUAL_TYPES: [(u8, &str); 4] = [
+    (8, "Dual Neural"),
+    (9, "Dual Neural Neutral Priority"),
+    (10, "On-Arm Dual Neural"),
+    (11, "On-Arm Neutral Priority"),
+];
 pub const GAINS: [u8; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
 const SINGLE_VERSION: u8 = 2;
 const DOUBLE_VERSION: u8 = 3;
@@ -182,6 +191,10 @@ pub struct Profile {
     pub flexion_confidence_maximum: u16,
     pub extension_confidence_zero: u16,
     pub extension_confidence_maximum: u16,
+    pub blend_a: u8,
+    pub blend_b: u8,
+    pub blend_weight_a: u16,
+    pub blend_weight_b: u16,
     pub board: u8,
     pub inputs: [Input; 2],
     pub absolute_velocity_minimum: i16,
@@ -209,6 +222,10 @@ impl Default for Profile {
             flexion_confidence_maximum: 700,
             extension_confidence_zero: 700,
             extension_confidence_maximum: 400,
+            blend_a: 10,
+            blend_b: 9,
+            blend_weight_a: 500,
+            blend_weight_b: 500,
             board: 0,
             inputs: Default::default(),
             absolute_velocity_minimum: 5,
@@ -224,12 +241,12 @@ impl Default for Profile {
 }
 
 pub fn supports_version(version: u8) -> bool {
-    (1..=18).contains(&version)
+    (1..=19).contains(&version)
 }
 
 impl Profile {
     pub fn set_detector(&mut self, detector: u8) {
-        if detector != self.detector && (8..=11).contains(&detector) {
+        if detector != self.detector && (8..=12).contains(&detector) {
             self.extension_confidence = 250;
             self.flexion_confidence = 400;
             self.angle_confidence = false;
@@ -241,6 +258,18 @@ impl Profile {
         let name = self.name.trim();
         validate_name(name)?;
         if self.detector > 0 {
+            if self.detector == BLEND_DETECTOR
+                && (!(8..=11).contains(&self.blend_a)
+                    || !(8..=11).contains(&self.blend_b)
+                    || self.blend_a == self.blend_b
+                    || self.blend_weight_a > 1000
+                    || self.blend_weight_b > 1000
+                    || self.blend_weight_a + self.blend_weight_b == 0)
+            {
+                return Err(
+                    "Choose two different dual-network types and nonzero total blend weight".into(),
+                );
+            }
             if self.detector > MAX_DETECTOR
                 || !self.double
                 || !(0..=500).contains(&self.flexion_maximum)
@@ -281,6 +310,11 @@ impl Profile {
                 out.extend(self.flexion_confidence_maximum.to_le_bytes());
                 out.extend(self.extension_confidence_zero.to_le_bytes());
                 out.extend(self.extension_confidence_maximum.to_le_bytes());
+            }
+            if self.detector == BLEND_DETECTOR {
+                out.extend([self.blend_a, self.blend_b]);
+                out.extend(self.blend_weight_a.to_le_bytes());
+                out.extend(self.blend_weight_b.to_le_bytes());
             }
             return Ok(out);
         }
@@ -387,6 +421,12 @@ impl Profile {
                 profile.flexion_confidence_maximum = data.word()?;
                 profile.extension_confidence_zero = data.word()?;
                 profile.extension_confidence_maximum = data.word()?;
+            }
+            if version == 19 {
+                profile.blend_a = data.byte()?;
+                profile.blend_b = data.byte()?;
+                profile.blend_weight_a = data.word()?;
+                profile.blend_weight_b = data.word()?;
             }
             if !data.0.is_empty() || enabled > 1 || profile.name.trim() != profile.name {
                 return Err("Invalid learned profile fields".into());
@@ -605,6 +645,34 @@ mod tests {
         let second = duplicate_name(&source, &[occupied]);
         assert!(second.ends_with(" Copy 2"));
         validate_name(&second).unwrap();
+    }
+
+    #[test]
+    fn weighted_blend_matches_c_fixture_and_rejects_invalid_sources() {
+        let bytes: Vec<_> =
+            include_str!("../../exoskeleton_controller/tests/mobile_profile_blend_vector.txt")
+                .split_whitespace()
+                .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+                .collect();
+        let mut profile = Profile::decode(&bytes).unwrap();
+        assert_eq!(profile.detector, BLEND_DETECTOR);
+        assert_eq!((profile.blend_a, profile.blend_b), (10, 9));
+        assert_eq!((profile.blend_weight_a, profile.blend_weight_b), (250, 750));
+        assert_eq!(profile.encode().unwrap(), bytes);
+        assert!(Profile::decode(&bytes[..bytes.len() - 1]).is_err());
+        profile.blend_a = 3;
+        assert!(profile.encode().is_err());
+        profile.blend_a = profile.blend_b;
+        assert!(profile.encode().is_err());
+        profile.blend_a = 10;
+        profile.blend_weight_a = 0;
+        profile.blend_weight_b = 0;
+        assert!(profile.encode().is_err());
+        profile.blend_weight_b = 1001;
+        assert!(profile.encode().is_err());
+        profile.blend_weight_b = 1000;
+        assert!(profile.encode().is_ok());
+        assert_eq!(MAX_PROFILES, 128);
     }
 
     #[test]

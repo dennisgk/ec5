@@ -130,7 +130,9 @@ when Bluetooth control is enabled, including a saved startup setting.
 ## Mobile profiles and Signals
 
 Profile reads contain a revision u32 followed by the profile. Slots are 1-based.
-Slot `0x80` reads the immutable revision currently running in Auto. A profile
+Slot `0xFF` reads the immutable revision currently running in Auto. Slots 1–128
+are saved profiles; 128 is a regular saved slot, not an active-profile alias.
+Update firmware and mobile together for this change. A profile
 starts with version u8 (1–3) and name length u8 followed by 1–32 UTF-8 bytes.
 
 1. EMG board u8 (0 or 1), amplifier u8, PGA u8, high-pass u16 and low-pass u16 in tenths of Hz.
@@ -149,7 +151,7 @@ profile length is 448 bytes. Versions 1–2 remain Single EMG.
 
 `/sdcard/profiles.dat` begins with `BFP1` and count u8, followed by each slot in
 order. Each slot contains revision u32, length u16, and profile bytes. A final
-CRC32/ISO-HDLC u32 covers all prior bytes. The catalog has 16 slots and uses
+CRC32/ISO-HDLC u32 covers all prior bytes. The catalog has 128 slots and uses
 verified temp/backup replacement. Saving a profile updates storage. Auto keeps
 the revision it armed. Reboot requires calibration and explicit enable.
 

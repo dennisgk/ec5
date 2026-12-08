@@ -15,9 +15,19 @@
 #define CATALOG_BACKUP EC5_PROFILE_DIRECTORY "/profiles.bak"
 #define CATALOG_MAX (9 + MOBILE_PROFILE_COUNT * (6 + MOBILE_PROFILE_BYTES))
 
-static mobile_profile profiles[MOBILE_PROFILE_COUNT];
+/* Allocate occupied slots only; raising the limit must not reserve 58 KiB upfront. */
+static mobile_profile *profiles[MOBILE_PROFILE_COUNT];
 static unsigned count;
 static bool loaded, loaded_from_backup;
+
+static void clear_profiles(void)
+{
+    for (unsigned n = 0; n < MOBILE_PROFILE_COUNT; ++n) {
+        free(profiles[n]);
+        profiles[n] = NULL;
+    }
+    count = 0;
+}
 
 static bool valid_name(const uint8_t *name, size_t length)
 {
@@ -113,7 +123,7 @@ static bool decode_board(const uint8_t **cursor, const uint8_t *end, emg_profile
 
 bool mobile_profile_decode(const uint8_t *data, size_t size, mobile_profile_settings *s)
 {
-    if (size < 2 || size > MOBILE_PROFILE_BYTES || data[0] < 1 || data[0] > 18 ||
+    if (size < 2 || size > MOBILE_PROFILE_BYTES || data[0] < 1 || data[0] > 19 ||
         data[1] > size - 2 || !valid_name(data + 2, data[1])) {
         return false;
     }
@@ -121,7 +131,7 @@ bool mobile_profile_decode(const uint8_t *data, size_t size, mobile_profile_sett
     const uint8_t *p = data + 2 + data[1], *end = data + size;
     *s = (mobile_profile_settings){0};
     if (version >= 4) {
-        if (end - p != (version >= 13 ? 24 : version >= 11 ? 15 : 11)) {
+        if (end - p != (version == 19 ? 30 : version >= 13 ? 24 : version >= 11 ? 15 : 11)) {
             return false;
         }
         s->emg.detector_type = (uint8_t)(version >= 13 ? version - 7 : version >= 11 ? version - 5 : version - 3);
@@ -134,6 +144,17 @@ bool mobile_profile_decode(const uint8_t *data, size_t size, mobile_profile_sett
         s->emg.flexion_maximum = (int16_t)read_u16(p);
         s->emg.extension_minimum = (int16_t)read_u16(p + 2);
         s->maximum_angle = read_float(p + 4);
+        if (version == 19) {
+            s->emg.blend_a = p[24];
+            s->emg.blend_b = p[25];
+            s->emg.blend_weight_a = read_u16(p + 26);
+            s->emg.blend_weight_b = read_u16(p + 28);
+            if (p[24] < 8 || p[24] > 11 || p[25] < 8 || p[25] > 11 || p[24] == p[25] ||
+                s->emg.blend_weight_a > 1000 || s->emg.blend_weight_b > 1000 ||
+                s->emg.blend_weight_a + s->emg.blend_weight_b == 0) {
+                return false;
+            }
+        }
         if (version >= 13) {
             if (p[15] > 1) {
                 return false;
@@ -229,13 +250,23 @@ static int read_catalog(const char *path)
     if (!file) {
         return errno == ENOENT ? 0 : -1;
     }
-    uint8_t *data = malloc(CATALOG_MAX + 1);
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return -1;
+    }
+    long length_on_disk = ftell(file);
+    if (length_on_disk < 9 || length_on_disk > CATALOG_MAX || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return -1;
+    }
+    size_t capacity = (size_t)length_on_disk + 1;
+    uint8_t *data = malloc(capacity);
     if (!data) {
         fclose(file);
         return -1;
     }
-    size_t size = fread(data, 1, CATALOG_MAX + 1, file);
-    bool good = !ferror(file) && size >= 9 && size <= CATALOG_MAX && !memcmp(data, "BFP1", 4) &&
+    size_t size = fread(data, 1, capacity, file);
+    bool good = !ferror(file) && size == (size_t)length_on_disk && !memcmp(data, "BFP1", 4) &&
                 data[4] <= MOBILE_PROFILE_COUNT &&
                 read_u32(data + size - 4) == serial_crc(0, data, size - 4);
     fclose(file);
@@ -255,20 +286,27 @@ static int read_catalog(const char *path)
             break;
         }
         for (unsigned i = 0; i < n; ++i) {
-            const uint8_t *previous = profiles[i].bytes;
+            const uint8_t *previous = profiles[i]->bytes;
             if (previous[1] == p[1] && !memcmp(previous + 2, p + 2, p[1])) {
                 good = false;
                 break;
             }
         }
-        profiles[n].size = length;
-        profiles[n].revision = revision;
-        memcpy(profiles[n].bytes, p, length);
+        if (!good || !(profiles[n] = malloc(sizeof(*profiles[n])))) {
+            good = false;
+            break;
+        }
+        profiles[n]->size = length;
+        profiles[n]->revision = revision;
+        memcpy(profiles[n]->bytes, p, length);
         p += length;
     }
     good = good && p == end;
     count = good ? data[4] : 0;
     free(data);
+    if (!good) {
+        clear_profiles();
+    }
     return good ? 1 : -1;
 }
 
@@ -298,7 +336,7 @@ unsigned mobile_profiles_count(void)
 
 const mobile_profile *mobile_profile_get(unsigned slot)
 {
-    return slot && slot <= count ? &profiles[slot - 1] : NULL;
+    return slot && slot <= count ? profiles[slot - 1] : NULL;
 }
 
 uint8_t mobile_profile_save(unsigned slot, uint32_t expected_revision, const uint8_t *data,
@@ -310,18 +348,32 @@ uint8_t mobile_profile_save(unsigned slot, uint32_t expected_revision, const uin
     }
     if (!slot && expected_revision == 0 && count < MOBILE_PROFILE_COUNT) {
         slot = count + 1;
-    } else if (!slot || slot > count || profiles[slot - 1].revision != expected_revision ||
+    } else if (!slot || slot > count || profiles[slot - 1]->revision != expected_revision ||
                expected_revision == UINT32_MAX) {
         return STATUS_CANCELLED;
     }
     for (unsigned n = 0; n < count; ++n) {
-        const uint8_t *other = profiles[n].bytes;
+        const uint8_t *other = profiles[n]->bytes;
         if (n + 1 != slot && other[1] == data[1] && !memcmp(other + 2, data + 2, data[1])) {
             return STATUS_INVALID;
         }
     }
-    uint8_t *image = malloc(CATALOG_MAX);
+    bool appending = slot > count;
+    mobile_profile *profile = appending ? malloc(sizeof(*profile)) : profiles[slot - 1];
+    if (!profile) {
+        return STATUS_INTERNAL;
+    }
+    size_t image_size = 9 + 6 + size;
+    for (unsigned n = 1; n <= count; ++n) {
+        if (n != slot) {
+            image_size += 6 + profiles[n - 1]->size;
+        }
+    }
+    uint8_t *image = malloc(image_size);
     if (!image) {
+        if (appending) {
+            free(profile);
+        }
         return STATUS_INTERNAL;
     }
     memcpy(image, "BFP1", 4);
@@ -329,7 +381,7 @@ uint8_t mobile_profile_save(unsigned slot, uint32_t expected_revision, const uin
     image[4] = (uint8_t)next_count;
     uint8_t *out = image + 5;
     for (unsigned n = 1; n <= next_count; ++n) {
-        const mobile_profile *existing = &profiles[n - 1];
+        const mobile_profile *existing = profiles[n - 1];
         bool changed = n == slot;
         uint16_t length = changed ? (uint16_t)size : existing->size;
         write_u32(&out, changed ? expected_revision + 1 : existing->revision);
@@ -343,10 +395,13 @@ uint8_t mobile_profile_save(unsigned slot, uint32_t expected_revision, const uin
                                  loaded_from_backup ? NULL : CATALOG_BACKUP, image, out - image);
     free(image);
     if (!saved) {
+        if (appending) {
+            free(profile);
+        }
         return STATUS_STORAGE;
     }
     loaded_from_backup = false;
-    mobile_profile *profile = &profiles[slot - 1];
+    profiles[slot - 1] = profile;
     profile->size = (uint16_t)size;
     profile->revision = expected_revision + 1;
     memcpy(profile->bytes, data, size);

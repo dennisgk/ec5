@@ -55,7 +55,59 @@ static void test_combined_velocity(void)
 int main(int argc, char **argv)
 {
     assert(argc == 2);
+    if (!strcmp(argv[1], "capacity") || !strcmp(argv[1], "capacity_verify")) {
+        if (!strcmp(argv[1], "capacity")) {
+            remove(EC5_PROFILE_DIRECTORY "/profiles.dat");
+            remove(EC5_PROFILE_DIRECTORY "/profiles.bak");
+        }
+        assert(mobile_profiles_open() == STATUS_OK);
+        uint8_t bytes[MOBILE_PROFILE_BYTES];
+        size_t length = fixture("tests/mobile_profile_blend_vector.txt", bytes);
+        if (!strcmp(argv[1], "capacity")) {
+            for (unsigned n = 1; n <= MOBILE_PROFILE_COUNT; ++n) {
+                char name[6];
+                assert(snprintf(name, sizeof(name), "P%04u", n) == 5);
+                memcpy(bytes + 2, name, 5);
+                uint8_t slot;
+                uint32_t revision;
+                assert(mobile_profile_save(0, 0, bytes, length, &slot, &revision) == STATUS_OK);
+                assert(slot == n && revision == 1);
+            }
+            uint8_t slot;
+            uint32_t revision;
+            assert(mobile_profile_save(0, 0, bytes, length, &slot, &revision) == STATUS_CANCELLED);
+        }
+        assert(MOBILE_PROFILE_COUNT == 128 && MOBILE_PROFILE_ACTIVE_SLOT > MOBILE_PROFILE_COUNT);
+        assert(mobile_profiles_count() == 128);
+        for (unsigned n = 1; n <= 128; ++n) {
+            const mobile_profile *p = mobile_profile_get(n);
+            mobile_profile_settings settings;
+            char name[6];
+            assert(snprintf(name, sizeof(name), "P%04u", n) == 5);
+            assert(p && p->revision == 1 && !memcmp(p->bytes + 2, name, 5));
+            assert(mobile_profile_decode(p->bytes, p->size, &settings));
+            assert(settings.emg.detector_type == 12 && settings.emg.blend_weight_b == 750);
+        }
+        assert(!mobile_profile_get(MOBILE_PROFILE_ACTIVE_SLOT));
+        puts("128 profile save/reload and distinct active-profile slot passed");
+        return 0;
+    }
     test_combined_velocity();
+    uint8_t blend[MOBILE_PROFILE_BYTES];
+    size_t blend_size = fixture("tests/mobile_profile_blend_vector.txt", blend);
+    mobile_profile_settings blend_settings;
+    assert(mobile_profile_decode(blend, blend_size, &blend_settings));
+    assert(blend_settings.emg.detector_type == 12 && blend_settings.emg.blend_a == 10 &&
+           blend_settings.emg.blend_b == 9 && blend_settings.emg.blend_weight_a == 250 &&
+           blend_settings.emg.blend_weight_b == 750);
+    assert(!mobile_profile_decode(blend, blend_size - 1, &blend_settings));
+    blend[blend_size - 5] = 10;
+    assert(!mobile_profile_decode(blend, blend_size, &blend_settings));
+    blend[blend_size - 5] = 3;
+    assert(!mobile_profile_decode(blend, blend_size, &blend_settings));
+    blend[blend_size - 5] = 9;
+    memset(blend + blend_size - 4, 0, 4);
+    assert(!mobile_profile_decode(blend, blend_size, &blend_settings));
     uint8_t learned[MOBILE_PROFILE_BYTES];
     size_t learned_size = fixture("tests/mobile_profile_learned_vector.txt", learned);
     for (unsigned kind = 1; kind <= 7; ++kind) {

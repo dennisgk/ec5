@@ -356,3 +356,38 @@ All fits, selection, audit, held-out plots and scores are retained in
 `results/onarm_firmware_models` to `generate_model_c.py` to reproduce all eleven
 model tables. C replay reports for both new types are in
 `results/onarm_firmware_validation`. Profile versions 1-18 remain readable.
+
+## Weighted dual blend
+
+**Double EMG Weighted Dual Blend** is detector kind 12 / profile version 19.
+Choose two different built-in types from Dual Neural (8), Dual Neural Neutral
+Priority (9), On-Arm Dual Neural (10), and On-Arm Neutral Priority (11).
+These are detector types, not references to separately saved profiles.
+
+Each component keeps its own head smoothing and onset gate. Both use the blend
+profile's flexion/extension thresholds, including optional encoder-dependent
+thresholds. The final normalized command is `(weightA * commandA + weightB *
+commandB) / (weightA + weightB)`. Opposing commands cancel. The blend's shared
+flexion/extension velocity limits and calibrated angle limits apply afterward.
+Weights are nonnegative; at least one must be positive. A zero-weight component
+is skipped. Defaults are On-Arm Dual Neural and Dual Neural Neutral Priority,
+with equal weights. New velocity limits still default to zero.
+
+All four types share the same acquisition filters, feature window and feature
+smoothing. Firmware computes those once, then evaluates the two coefficient
+sets using shared scratch space and separate small posterior/onset state.
+No second FFT or sample buffer is needed. Diagnostic extension/flexion scores
+are weighted means; neutral is `1 - abs(blended command)`, not a third network.
+
+Version 19 uses the existing version 13–18 24-byte settings tail, followed by
+source A u8, source B u8, weight A u16 and weight B u16, little endian. Weights
+are in units of 0.1%, each 0–1000, and are normalized by their sum. Sources must
+be distinct IDs 8–11. Versions 1–18 remain readable and unchanged.
+
+The saved catalog now supports 128 profiles. Only occupied slots allocate
+profile storage (456 bytes each on ESP32); catalog transfers allocate the
+actual serialized size. Unused slots cost one pointer each. Existing BFP1
+catalogs remain readable. All 128 occupied slots use about 57 KiB of cache;
+save/load also needs temporary space proportional to actual profile lengths.
+The active immutable profile read moved from slot 0x80 to 0xFF so saved slot
+128 is usable. Upgrade mobile and firmware together.

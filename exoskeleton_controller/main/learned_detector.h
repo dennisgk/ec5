@@ -32,10 +32,19 @@ typedef struct {
     float confidence[3];
     int8_t pending_direction;
     uint8_t pending_frames;
+    const learned_model *blend_model;
+    unsigned blend_kind;
+    uint16_t blend_weight_a, blend_weight_b;
+    float blend_fraction, blend_posterior[3];
+    int8_t blend_pending_direction;
+    uint8_t blend_pending_frames;
     learned_result result;
 } learned_detector;
 
 void learned_configure(learned_detector *state, unsigned kind);
+bool learned_blend_valid(unsigned a, unsigned b, unsigned weight_a, unsigned weight_b);
+bool learned_configure_blend(learned_detector *state, unsigned a, unsigned b,
+                             unsigned weight_a, unsigned weight_b);
 bool learned_set_confidences(learned_detector *state, float extension, float flexion);
 float learned_confidence_speed(float confidence, float threshold);
 float learned_angle_threshold(float degrees, float maximum_degrees, float at_zero, float at_maximum);

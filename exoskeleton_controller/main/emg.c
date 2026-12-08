@@ -46,6 +46,10 @@ static uint8_t learned_kind;
 static int16_t learned_flexion, learned_extension;
 static uint16_t learned_flexion_confidence = 500, learned_extension_confidence = 500;
 static emg_angle_confidence learned_angle_confidence;
+static struct {
+    uint8_t a, b;
+    uint16_t weight_a, weight_b;
+} learned_blend;
 static uint32_t learned_generation;
 static emg_profile_decision learned_decision;
 static emg_detector_diagnostics learned_diagnostics;
@@ -280,9 +284,15 @@ static void processing_task(void *unused)
         uint16_t flexion_confidence = learned_flexion_confidence;
         uint16_t extension_confidence = learned_extension_confidence;
         emg_angle_confidence angle_confidence = learned_angle_confidence;
+        unsigned blend_a = learned_blend.a, blend_b = learned_blend.b;
+        unsigned blend_weight_a = learned_blend.weight_a, blend_weight_b = learned_blend.weight_b;
         portEXIT_CRITICAL(&state_lock);
         if (generation != next_generation) {
-            learned_configure(&learned, kind);
+            if (kind == LEARNED_BLEND_KIND) {
+                learned_configure_blend(&learned, blend_a, blend_b, blend_weight_a, blend_weight_b);
+            } else {
+                learned_configure(&learned, kind);
+            }
             if (kind >= 6) {
                 learned_set_confidences(&learned, extension_confidence / 1000.0f,
                                         flexion_confidence / 1000.0f);
@@ -803,7 +813,10 @@ uint8_t emg_ignore_adjust(bool enabled, unsigned count, const ignore_range *rang
 static uint8_t profile_apply(const emg_profile_config *profile, bool raw_only)
 {
     const emg_angle_confidence *a = &profile->angle_confidence;
-    if (profile->detector_type > learned_model_count ||
+    bool blend = profile->detector_type == LEARNED_BLEND_KIND;
+    if ((blend && !learned_blend_valid(profile->blend_a, profile->blend_b,
+                                      profile->blend_weight_a, profile->blend_weight_b)) ||
+        (!blend && profile->detector_type > learned_model_count) ||
         (profile->detector_type >= 6 &&
          (profile->flexion_confidence > 999 || profile->extension_confidence > 999 ||
           (a->enabled && (!isfinite(a->maximum_angle) || a->maximum_angle <= 0 ||
@@ -854,6 +867,10 @@ static uint8_t profile_apply(const emg_profile_config *profile, bool raw_only)
     learned_flexion_confidence = profile->flexion_confidence;
     learned_extension_confidence = profile->extension_confidence;
     learned_angle_confidence = profile->angle_confidence;
+    learned_blend.a = profile->blend_a;
+    learned_blend.b = profile->blend_b;
+    learned_blend.weight_a = profile->blend_weight_a;
+    learned_blend.weight_b = profile->blend_weight_b;
     learned_diagnostics = (emg_detector_diagnostics){.kind = learned_kind};
     for (unsigned b = 0; b < 2; ++b) {
         if (!(profile_board_mask & (1u << b))) {

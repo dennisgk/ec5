@@ -96,6 +96,8 @@ typedef struct {
     int16_t flexion_maximum, extension_minimum; // signed tenths of motor rad/s
     uint16_t flexion_confidence, extension_confidence; // per mille, 0-999
     emg_angle_confidence angle_confidence;
+    uint8_t blend_a, blend_b;
+    uint16_t blend_weight_a, blend_weight_b;
 } emg_profile_config;
 
 static inline emg_profile_decision emg_profile_combine(emg_profile_decision a,

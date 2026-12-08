@@ -1,7 +1,8 @@
 #pragma once
 #include "emg.h"
 
-#define MOBILE_PROFILE_COUNT 16
+#define MOBILE_PROFILE_COUNT 128
+#define MOBILE_PROFILE_ACTIVE_SLOT 0xff
 #define MOBILE_PROFILE_BYTES 448
 
 typedef struct {

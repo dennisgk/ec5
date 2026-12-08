@@ -4,6 +4,7 @@
 #define LEARNED_FEATURES 78
 #define LEARNED_SELECTED 24
 #define LEARNED_MAX_WINDOW 128
+#define LEARNED_BLEND_KIND 12
 
 typedef struct {
     unsigned hidden;

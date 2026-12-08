@@ -8,6 +8,60 @@
 static learned_detector state;
 static float reference[200][4];
 
+static void test_weighted_blend(void)
+{
+    static learned_detector a, b, blend;
+    static const unsigned cases[][4] = {
+        {10, 9, 250, 750}, {8, 11, 1000, 0}, {8, 11, 0, 1000},
+        {8, 9, 500, 500}, {10, 11, 1, 3}};
+    assert(!learned_blend_valid(3, 10, 500, 500));
+    assert(!learned_blend_valid(8, 8, 500, 500));
+    assert(!learned_blend_valid(8, 9, 0, 0));
+    assert(!learned_blend_valid(8, 9, 1001, 1));
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const unsigned *c = cases[i];
+        learned_configure(&a, c[0]);
+        learned_configure(&b, c[1]);
+        assert(learned_configure_blend(&blend, c[0], c[1], c[2], c[3]));
+        float fraction = (float)c[2] / (c[2] + c[3]);
+        for (unsigned n = 0; n < 3000; ++n) {
+            if (n == 1500) {
+                assert(learned_set_confidences(&a, .45f, .55f));
+                assert(learned_set_confidences(&b, .45f, .55f));
+                assert(learned_set_confidences(&blend, .45f, .55f));
+            }
+            for (unsigned board = 0; board < 2; ++board) {
+                float value = (float)(sin(n * .23 + board) * .3 + cos(n * .51) * .05);
+                uint64_t time = 1000000 + n * 1000u + board * 100u;
+                learned_push(&a, board, value, time, n);
+                learned_push(&b, board, value, time, n);
+                learned_push(&blend, board, value, time, n);
+            }
+            bool ready = learned_poll(&a);
+            assert(learned_poll(&b) == ready);
+            assert(learned_poll(&blend) == ready);
+            if (ready) {
+                float expected = fraction * a.result.command + (1 - fraction) * b.result.command;
+                assert(blend.result.ready && fabsf(blend.result.command - expected) < .000001f);
+                for (unsigned head = 0; head < 3; head += 2) {
+                    expected = fraction * a.result.probability[head] +
+                               (1 - fraction) * b.result.probability[head];
+                    assert(fabsf(blend.result.probability[head] - expected) < .000001f);
+                }
+                assert(fabsf(blend.result.probability[1] + fabsf(blend.result.command) - 1) < .000001f);
+            }
+        }
+        assert(blend.result.frames > 100 && !blend.result.resets);
+        learned_push(&blend, 0, NAN, 5000000, 3001);
+        assert(blend.kind == c[0] && blend.blend_kind == c[1]);
+        assert(blend.blend_weight_a == c[2] && blend.blend_weight_b == c[3]);
+        assert(!blend.result.ready && !blend.pending_frames && !blend.blend_pending_frames);
+        assert(blend.confidence[0] == .45f && blend.confidence[2] == .55f);
+    }
+    assert(!learned_configure_blend(&blend, 8, 9, 0, 0) && !blend.model);
+    puts("Weighted dual blend matches independent models, endpoints, thresholds and gap reset");
+}
+
 static void test_dual_heads_and_onset(void)
 {
     static const float zeros[LEARNED_SELECTED * 16] = {0};
@@ -193,6 +247,7 @@ int main(int argc, char **argv)
     test_confidence_velocity();
     test_angle_confidence();
     test_dual_heads_and_onset();
+    test_weighted_blend();
     assert(learned_velocity(0, 30, -20) == 0);
     assert(learned_velocity(1, 30, -20) == 3);
     assert(learned_velocity(-1, 30, -20) == -2);

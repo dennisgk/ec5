@@ -31,7 +31,7 @@ if errorlevel 1 exit /b 1
 if not exist build\mobile-profile-test mkdir build\mobile-profile-test
 cl /nologo /TC /std:c11 /W4 /WX /D_CRT_SECURE_NO_WARNINGS /DEC5_PROFILE_DIRECTORY=\"build/mobile-profile-test\" /I main main\mobile_profile.c main\sd_file.c main\serial_frame.c tests\mobile_profile_test.c /Fo:build\ /Fe:build\mobile_profile_test.exe
 if errorlevel 1 exit /b 1
-for %%S in (seed corrupt recover verify) do (
+for %%S in (seed corrupt recover verify capacity capacity_verify) do (
     build\mobile_profile_test.exe %%S
     if errorlevel 1 exit /b 1
 )

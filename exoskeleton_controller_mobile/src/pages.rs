@@ -79,6 +79,7 @@ impl App {
                     "Double EMG Dual Neural Neutral Priority",
                     "Double EMG On-Arm Dual Neural",
                     "Double EMG On-Arm Neutral Priority",
+                    "Double EMG Weighted Dual Blend",
                 ];
                 egui::ComboBox::from_id_salt("movement")
                     .selected_text(names[choice as usize])
@@ -105,7 +106,50 @@ impl App {
                     "Fixed causal filters and learned flexion / neutral / extension detection.",
                 );
                 if self.draft.detector >= 6 {
-                    if self.draft.detector >= 8 {
+                    if self.draft.detector == profile::BLEND_DETECTOR {
+                        for (label, id, selected, weight) in [
+                            (
+                                "A", "blend_a",
+                                &mut self.draft.blend_a, &mut self.draft.blend_weight_a,
+                            ),
+                            (
+                                "B", "blend_b",
+                                &mut self.draft.blend_b, &mut self.draft.blend_weight_b,
+                            ),
+                        ] {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(label);
+                                let selected_name = profile::DUAL_TYPES.iter()
+                                    .find(|(kind, _)| kind == selected)
+                                    .map_or("Select type", |(_, name)| *name);
+                                egui::ComboBox::from_id_salt(id)
+                                    .selected_text(selected_name)
+                                    .show_ui(ui, |ui| {
+                                        for (kind, name) in profile::DUAL_TYPES {
+                                            ui.selectable_value(selected, kind, name);
+                                        }
+                                    });
+                                ui.label("Weight");
+                                let mut percent = *weight as f32 / 10.;
+                                if ui.add(egui::DragValue::new(&mut percent)
+                                    .range(0.0..=100.).speed(0.5).suffix("%"))
+                                    .changed()
+                                {
+                                    *weight = (percent * 10.).round() as u16;
+                                }
+                            });
+                        }
+                        let total = self.draft.blend_weight_a + self.draft.blend_weight_b;
+                        if total != 0 {
+                            ui.label(format!(
+                                "Effective blend: A {:.1}% / B {:.1}%",
+                                100. * self.draft.blend_weight_a as f32 / total as f32,
+                                100. * self.draft.blend_weight_b as f32 / total as f32,
+                            ));
+                        }
+                        ui.label("Each type keeps its own onset gate. Signed outputs are blended before applying velocity limits.");
+                    }
+                    if (8..=11).contains(&self.draft.detector) {
                         ui.label(if matches!(self.draft.detector, 9 | 11) {
                             "Two independent networks · onset: 3 frames · minimum command: 5%"
                         } else {
@@ -397,7 +441,7 @@ impl App {
         }
         if !self.busy && self.active_lookup != Some(key) {
             self.active_lookup = Some(key);
-            self.send(Work::ReadProfile(0x80, key.1));
+            self.send(Work::ReadProfile(profile::ACTIVE_PROFILE_SLOT, key.1));
         }
         format!("Profile {} · revision {}", key.0, key.1)
     }
@@ -484,7 +528,7 @@ impl App {
             self.profiles.iter().find(|p| p.slot == self.auto_slot)
         };
         let derived_neutral = confidence_profile.is_some_and(|p| p.detector >= 8);
-        if confidence_profile.is_some_and(|p| (2..=11).contains(&p.detector)) {
+        if confidence_profile.is_some_and(|p| (2..=profile::MAX_DETECTOR).contains(&p.detector)) {
             ui.heading("Confidences");
             let mut streaming = self.runtime.mask & signals::CONFIDENCE_MASK != 0;
             if ui

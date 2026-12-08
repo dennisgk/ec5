@@ -79,7 +79,7 @@ static uint8_t read_profile(const uint8_t *p, uint8_t *reply, size_t *size)
 {
     angle_state a = angle_snapshot();
     const mobile_profile *profile;
-    if (p[0] == 0x80 && a.enabled && a.automatic) {
+    if (p[0] == MOBILE_PROFILE_ACTIVE_SLOT && a.enabled && a.automatic) {
         profile = &running;
     } else {
         uint8_t status = mobile_profiles_open();

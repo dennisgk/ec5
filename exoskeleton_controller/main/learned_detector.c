@@ -33,6 +33,35 @@ void learned_configure(learned_detector *s, unsigned kind)
     }
 }
 
+bool learned_blend_valid(unsigned a, unsigned b, unsigned weight_a, unsigned weight_b)
+{
+    if (a < 8 || a > 11 || b < 8 || b > 11 || a == b ||
+        a > learned_model_count || b > learned_model_count ||
+        weight_a > 1000 || weight_b > 1000 || weight_a + weight_b == 0) {
+        return false;
+    }
+    const learned_model *first = &learned_models[a - 1], *second = &learned_models[b - 1];
+    return first->dual_heads && second->dual_heads && first->window == second->window &&
+           first->feature_smoothing == second->feature_smoothing &&
+           memcmp(first->sos, second->sos, 5 * 6 * sizeof(float)) == 0;
+}
+
+bool learned_configure_blend(learned_detector *s, unsigned a, unsigned b,
+                             unsigned weight_a, unsigned weight_b)
+{
+    if (!learned_blend_valid(a, b, weight_a, weight_b)) {
+        learned_configure(s, 0);
+        return false;
+    }
+    learned_configure(s, a);
+    s->blend_kind = b;
+    s->blend_model = &learned_models[b - 1];
+    s->blend_weight_a = (uint16_t)weight_a;
+    s->blend_weight_b = (uint16_t)weight_b;
+    s->blend_fraction = (float)weight_a / (weight_a + weight_b);
+    return true;
+}
+
 bool learned_set_confidences(learned_detector *s, float extension, float flexion)
 {
     if (!s->model || !isfinite(extension) || !isfinite(flexion) ||
@@ -75,7 +104,12 @@ static void restart(learned_detector *s, uint64_t cutoff)
     unsigned kind = s->kind;
     uint32_t resets = s->result.resets + 1;
     float extension = s->confidence[0], flexion = s->confidence[2];
-    learned_configure(s, kind);
+    if (s->blend_kind) {
+        unsigned other = s->blend_kind, a = s->blend_weight_a, b = s->blend_weight_b;
+        learned_configure_blend(s, kind, other, a, b);
+    } else {
+        learned_configure(s, kind);
+    }
     learned_set_confidences(s, extension, flexion);
     s->result.resets = resets;
     s->cutoff = cutoff;
@@ -217,9 +251,9 @@ static bool channel_features(learned_detector *s, unsigned b)
     return true;
 }
 
-static void classify_dual(learned_detector *s)
+static float evaluate_dual(learned_detector *s, const learned_model *m, float posterior[3],
+                           int8_t *pending_direction, uint8_t *pending_frames)
 {
-    const learned_model *m = s->model;
     for (unsigned j = 0; j < LEARNED_SELECTED; ++j) {
         s->selected[j] = (s->features[m->features[j]] - m->mean[j]) / m->scale[j];
     }
@@ -235,27 +269,48 @@ static void classify_dual(learned_detector *s)
         }
         unsigned c = head == 0 ? 0 : 2;
         float probability = 1 / (1 + expf(-score));
-        s->posterior[c] += m->smoothing * (probability - s->posterior[c]);
-        s->result.probability[c] = s->posterior[c];
+        posterior[c] += m->smoothing * (probability - posterior[c]);
     }
-    float command = learned_confidence_speed(s->posterior[2], s->confidence[2]) -
-                    learned_confidence_speed(s->posterior[0], s->confidence[0]);
+    float command = learned_confidence_speed(posterior[2], s->confidence[2]) -
+                    learned_confidence_speed(posterior[0], s->confidence[0]);
     if (m->onset_frames > 1) {
         int direction = command >= .05f ? 1 : command <= -.05f ? -1 : 0;
         if (!direction) {
-            s->pending_direction = 0;
-            s->pending_frames = 0;
-        } else if (direction != s->pending_direction) {
-            s->pending_direction = (int8_t)direction;
-            s->pending_frames = 1;
-        } else if (s->pending_frames < m->onset_frames) {
-            ++s->pending_frames;
+            *pending_direction = 0;
+            *pending_frames = 0;
+        } else if (direction != *pending_direction) {
+            *pending_direction = (int8_t)direction;
+            *pending_frames = 1;
+        } else if (*pending_frames < m->onset_frames) {
+            ++*pending_frames;
         }
-        if (!direction || s->pending_frames < m->onset_frames) {
+        if (!direction || *pending_frames < m->onset_frames) {
             command = 0;
         }
     }
-    s->result.ready = isfinite(command) && isfinite(s->posterior[0]) && isfinite(s->posterior[2]);
+    return command;
+}
+
+static void classify_dual(learned_detector *s)
+{
+    float command = 0;
+    bool ready = true;
+    if (!s->blend_model || s->blend_weight_a) {
+        command = evaluate_dual(s, s->model, s->posterior, &s->pending_direction, &s->pending_frames);
+        ready = isfinite(command) && isfinite(s->posterior[0]) && isfinite(s->posterior[2]);
+    }
+    s->result.probability[0] = s->posterior[0];
+    s->result.probability[2] = s->posterior[2];
+    if (s->blend_model && s->blend_weight_b) {
+        float other = evaluate_dual(s, s->blend_model, s->blend_posterior,
+                                   &s->blend_pending_direction, &s->blend_pending_frames);
+        float first = s->blend_fraction, second = 1 - first;
+        command = first * command + second * other;
+        s->result.probability[0] = first * s->posterior[0] + second * s->blend_posterior[0];
+        s->result.probability[2] = first * s->posterior[2] + second * s->blend_posterior[2];
+        ready = ready && isfinite(other) && isfinite(s->blend_posterior[0]) && isfinite(s->blend_posterior[2]);
+    }
+    s->result.ready = ready && isfinite(command);
     s->result.command = s->result.ready ? command : 0;
     // Diagnostic neutral evidence from the actual gated command. These three
     // scores are independent/derived and deliberately do not sum to one.
