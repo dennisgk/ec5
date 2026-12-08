@@ -26,6 +26,7 @@ pub struct Runtime {
     pub recording: bool,
     pub recording_error: bool,
     pub recording_gaps: bool,
+    pub pineapple_mode: bool,
     pub revision: u32,
     pub epoch: u16,
     pub mask: u8,
@@ -39,7 +40,7 @@ impl Runtime {
         if bytes.len() != 20
             || bytes[0] != 1
             || bytes[2] > crate::profile::MAX_PROFILES
-            || bytes[3] > 31
+            || bytes[3] > 63
             || bytes[10] > 127
             || bytes[11] > 2
         {
@@ -64,6 +65,7 @@ impl Runtime {
             recording: bytes[3] & 4 != 0,
             recording_error: bytes[3] & 8 != 0,
             recording_gaps: bytes[3] & 16 != 0,
+            pineapple_mode: bytes[3] & 32 != 0,
             revision: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
             epoch: u16::from_le_bytes(bytes[8..10].try_into().unwrap()),
             mask: bytes[10],
@@ -133,6 +135,7 @@ pub fn command(operation: u8, id: u16, payload: &[u8]) -> Result<Vec<u8>, String
         17 => 4,
         18 => 9,
         19 => 0,
+        20 => 1,
         _ => return Err("Unknown BLE operation".into()),
     };
     if payload.len() != length {
@@ -182,6 +185,21 @@ mod tests {
         bytes[10] = 127;
         assert!(Runtime::decode(&bytes).is_ok());
         bytes[10] = 128;
+        assert!(Runtime::decode(&bytes).is_err());
+    }
+    #[test]
+    fn pineapple_mode_has_a_live_command_and_device_reported_state() {
+        assert_eq!(command(20, 3, &[1]).unwrap(), [1, 20, 3, 0, 1]);
+        assert_eq!(command(20, 4, &[0]).unwrap(), [1, 20, 4, 0, 0]);
+        assert!(command(20, 5, &[]).is_err());
+        let mut bytes = [0; 20];
+        bytes[0] = 1;
+        bytes[1] = 2;
+        bytes[3] = 32;
+        assert!(Runtime::decode(&bytes).unwrap().pineapple_mode);
+        bytes[3] = 0;
+        assert!(!Runtime::decode(&bytes).unwrap().pineapple_mode);
+        bytes[3] = 64;
         assert!(Runtime::decode(&bytes).is_err());
     }
     #[test]

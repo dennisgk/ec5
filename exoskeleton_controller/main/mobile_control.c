@@ -342,6 +342,12 @@ uint8_t mobile_command(uint8_t op, const uint8_t *p, size_t n, unsigned mtu, uin
         *reply_size = 14;
         return STATUS_OK;
     }
+    case 20:
+        if (n != 1 || p[0] > 1) {
+            return STATUS_INVALID;
+        }
+        angle_set_pineapple(p[0] != 0);
+        return STATUS_OK;
     default:
         return STATUS_INVALID;
     }
@@ -368,7 +374,7 @@ void mobile_control_state(uint8_t bytes[20])
     bytes[2] = active_slot;
     bytes[3] = (a.recovering ? 1 : 0) | (a.waiting_for_fft ? 2 : 0) |
                (mobile_stream_is_recording() ? 4 : 0) | (sd_record_error() >= 2 ? 8 : 0) |
-               (sd_record_dropped() ? 16 : 0);
+               (sd_record_dropped() ? 16 : 0) | (a.pineapple_mode ? 32 : 0);
     uint8_t *out = bytes + 4;
     write_u32(&out, shown ? shown->revision : 0);
     write_u16(&out, mobile_stream_epoch());

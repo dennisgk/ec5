@@ -94,7 +94,10 @@ impl App {
             busy: false,
             error,
             state: Default::default(),
-            runtime: Default::default(),
+            runtime: protocol::Runtime {
+                pineapple_mode: true,
+                ..Default::default()
+            },
             ratio: 1.,
             direction: 1,
             dynamics: [40., 720., 7200., 0.5],

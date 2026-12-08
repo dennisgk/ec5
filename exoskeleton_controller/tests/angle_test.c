@@ -31,8 +31,57 @@ static void check_lagged_arm(float lag, int delay, float direction, float ratio)
     assert(fabsf(position - 90) < 1 && fabsf(speed) < 0.1f);
 }
 
+static void test_pineapple_mode(void)
+{
+    const float radians = 1 / 57.295779513f;
+    angle_state a = {
+        .config = {1, 1, 0, 120, 40, 720, 7200, 0.5f},
+        .enabled = true, .automatic = true, .mobile_limits = true,
+        .automatic_maximum = 120, .target = 40,
+        .pineapple_mode = true, .neutral_yield = true};
+    float v;
+    assert(angle_math_step(&a, 65 * radians, 2, true, &v));
+    assert(v == 0 && fabsf(a.target - 65) < .0001f);
+    // Toggling off must resume holding without restarting Auto.
+    a.pineapple_mode = false;
+    angle_math_step(&a, 75 * radians, 0, true, &v);
+    assert(v < 0 && fabsf(a.target - 65) < .0001f);
+    a.pineapple_mode = true;
+    angle_math_step(&a, 75 * radians, 0, true, &v);
+    assert(v == 0 && fabsf(a.target - 75) < .0001f);
+    // A non-neutral decision keeps normal movement/position control.
+    a.neutral_yield = false;
+    a.target = 80;
+    angle_math_step(&a, 75 * radians, 0, true, &v);
+    assert(v > 0 && a.target == 80);
+    a.neutral_yield = true;
+    a.target = 50;
+    angle_math_step(&a, 70 * radians, 0, false, &v);
+    assert(v == 0 && a.target == 50); // Stale feedback cannot move the target.
+    angle_math_step(&a, NAN, 0, true, &v);
+    assert(v == 0 && a.target == 50);
+    a.velocity = 0;
+    angle_math_step(&a, 125 * radians, 0, true, &v);
+    assert(v < 0 && a.target == 120); // Bounds still correct inward.
+    a.velocity = 0;
+    angle_math_step(&a, -5 * radians, 0, true, &v);
+    assert(v > 0 && a.target == 0);
+    a.recovering = true;
+    a.target = 0;
+    angle_math_step(&a, 10 * radians, 0, true, &v);
+    assert(a.target == 0 && a.recovering); // Startup recovery is unchanged.
+    a.recovering = false;
+    a.automatic = false;
+    a.target = 0;
+    a.velocity = 0;
+    angle_math_step(&a, 10 * radians, 0, true, &v);
+    assert(v < 0 && a.target == 0); // Angle Control always holds its target.
+    puts("Pineapple neutral yielding, live toggle, movement, bounds and stale feedback passed");
+}
+
 int main(void)
 {
+    test_pineapple_mode();
     angle_state a = {.config = {2, -1, 0, 120, 2, 10, 30, 1},
                      .enabled = true,
                      .calibrated = true,

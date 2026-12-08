@@ -69,6 +69,15 @@ static inline bool angle_math_step(angle_state *angle, float encoder, float meas
         angle->velocity = *velocity = 0;
         return false;
     }
+    if (angle->automatic && angle->pineapple_mode && angle->neutral_yield && !angle->recovering) {
+        // Accept externally moved positions using this tick's fresh encoder,
+        // not the previous tick's measurement. Keep enforcing the angle bounds.
+        angle->target = fminf(c.maximum, fmaxf(c.minimum, angle->measured));
+        if (angle->measured >= c.minimum && angle->measured <= c.maximum) {
+            angle->velocity = *velocity = 0;
+            return true;
+        }
+    }
     float error = angle->target - angle->measured;
     if (angle->recovering) {
         // Use a tighter tolerance than the normal user-configurable deadband.

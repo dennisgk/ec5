@@ -15,6 +15,7 @@ typedef struct {
     float previous_encoder, unwrapped_encoder;
     bool encoder_initialized;
     bool automatic, recovering, mobile_limits, waiting_for_fft;
+    bool pineapple_mode, neutral_yield;
     float automatic_maximum;
     uint8_t profile_slot;
     uint32_t profile_revision;
@@ -38,6 +39,7 @@ uint8_t angle_enable(bool enabled);
 uint32_t control_stop_token(void);
 uint8_t angle_enable_profile(uint8_t slot, uint32_t revision, float maximum, uint32_t token);
 uint8_t angle_target(float target);
+void angle_set_pineapple(bool enabled);
 // Called only by the 100 Hz motor task; no allocation or transport work.
 bool angle_output(float encoder, float measured_velocity, bool fresh, float *velocity);
 uint8_t control_ble_command(uint8_t operation, const uint8_t *data, size_t size);

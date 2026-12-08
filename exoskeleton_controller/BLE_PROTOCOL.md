@@ -71,6 +71,8 @@ The worker caches its last result and rejects ID reuse with different bytes.
 | 16 | recording ID u32, manual step i8 (-4..4), host elapsed us u64 | Append manual event to SD; returns device timestamp u64 |
 | 17 | recording ID u32 (0 = latest) | Closed-file information: ID u32, bytes u32, error u8, finalized u8, discarded u32 |
 | 18 | recording ID u32, offset u32, credits u8 (0..32) | Read up to credits file notifications starting at offset; zero closes the reader |
+| 19 | empty | Return detector kind/ready u8, then frames/maximum DSP time/resets u32 |
+| 20 | enabled u8 (0/1) | Set Pineapple Mode immediately, including during Auto |
 
 Recording requires a Double EMG profile, no active angle/Auto controller and no
 existing Signals subscription. It inhibits motor output before applying hardware
@@ -162,6 +164,17 @@ is waiting for fresh FFT. Stopped preview uses mode 0 with its slot
 and stream mask. Angle rejects streaming. Auto accepts only its running profile.
 Stopped mode can preview any saved profile with motor output inhibited.
 A zero mask disables streaming.
+Flag bit 5 reports Pineapple Mode, enabled by default at boot/reset. Operation
+20 can toggle it without stopping, reapplying a profile, or restarting DSP.
+During Auto with dual-network types 8–12, a fresh zero normalized detector
+command lets the target follow the current encoder and requests zero velocity
+inside the allowed angle range. This uses the detector command before velocity
+caps, not a zero caused by a disabled velocity direction. Disabling the option
+resumes holding the last accepted position. Angle Control, other detector types,
+startup boundary recovery and stale-data handling are unchanged. Excursions
+outside the angle bounds still correct toward the nearest bound. The option
+survives transport disconnects; it is runtime state rather than an SD profile
+field. Firmware and mobile must both support flag bit 5 and operation 20.
 The board byte is 0 or 1 for a single input and 2 for Double EMG. For Double
 EMG the cutoff fields describe EMG 0.
 

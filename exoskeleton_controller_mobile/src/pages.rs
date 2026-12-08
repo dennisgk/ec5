@@ -449,6 +449,17 @@ impl App {
     pub fn auto_ui(&mut self, ui: &mut egui::Ui) {
         let active = self.runtime.mode == Mode::Auto;
         ui.heading("Auto");
+        let mut pineapple = self.runtime.pineapple_mode;
+        if ui
+            .add_enabled(
+                !self.busy && self.state.bluetooth,
+                egui::Checkbox::new(&mut pineapple, "Pineapple Mode"),
+            )
+            .on_hover_text("Dual-network profiles: accept externally moved positions while detection is neutral. Can be changed while Auto is running.")
+            .changed()
+        {
+            self.send(Work::Command(20, vec![u8::from(pineapple)]));
+        }
         if active {
             ui.label(self.active_name());
         } else {

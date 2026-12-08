@@ -31,6 +31,7 @@ void control_command_unlock(void)
 }
 static angle_state angle = {
     .config = {1, 1, 0, 120, 40, 720, 7200, 0.5f},
+    .pineapple_mode = true,
 };
 
 bool control_bluetooth(void)
@@ -156,7 +157,8 @@ void angle_reset(void)
 {
     control_stop();
     portENTER_CRITICAL(&guard);
-    angle = (angle_state){.config = {1, 1, 0, 120, 40, 720, 7200, 0.5f}};
+    angle = (angle_state){.config = {1, 1, 0, 120, 40, 720, 7200, 0.5f},
+                          .pineapple_mode = true};
     portEXIT_CRITICAL(&guard);
 }
 
@@ -261,14 +263,27 @@ uint8_t angle_target(float target)
     return STATUS_OK;
 }
 
+void angle_set_pineapple(bool enabled)
+{
+    portENTER_CRITICAL(&guard);
+    angle.pineapple_mode = enabled;
+    portEXIT_CRITICAL(&guard);
+}
+
 bool angle_output(float encoder, float measured_velocity, bool fresh, float *velocity)
 {
     uint64_t now = (uint64_t)esp_timer_get_time();
     angle_state state = angle_snapshot();
-    emg_profile_decision decision =
-        state.enabled && state.automatic ? emg_profile_latest() : (emg_profile_decision){0};
+    bool neutral = false;
+    emg_profile_decision decision = state.enabled && state.automatic
+                                        ? emg_profile_control(&neutral)
+                                        : (emg_profile_decision){0};
     portENTER_CRITICAL(&guard);
     bool recovering = angle.recovering;
+    angle.neutral_yield = neutral && decision.valid &&
+                          decision.published_us > angle.recovery_finished &&
+                          state.profile_revision == angle.profile_revision &&
+                          state.profile_slot == angle.profile_slot;
     if (angle.enabled && angle.automatic && fresh && !recovering &&
         state.profile_revision == angle.profile_revision &&
         state.profile_slot == angle.profile_slot) {

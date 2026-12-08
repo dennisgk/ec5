@@ -85,6 +85,13 @@ editor, then set the shared velocity limits and confidence thresholds. Each
 type keeps its onset policy; final signed outputs are averaged by weight before
 velocity limits apply. The catalog now supports 128 saved profiles. Update both
 firmware and mobile for profile version 19 and the new active-profile read ID.
+
+Auto includes **Pineapple Mode**, enabled by default on the controller. It can
+be toggled while Auto is running. With dual-network profiles (including the
+weighted blend), neutral detection accepts externally moved encoder positions
+instead of returning to the previous angle. Turning it off resumes position
+holding. Configured angle limits still apply; Angle Control is unchanged.
+
 The previous off-arm types and saved profiles remain available. Select the new
 type in Config, set velocities, Save, then select it in Auto after calibration.
 Double EMG uses both inputs with opposite velocity signs and shares its

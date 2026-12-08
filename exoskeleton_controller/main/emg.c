@@ -52,6 +52,7 @@ static struct {
 } learned_blend;
 static uint32_t learned_generation;
 static emg_profile_decision learned_decision;
+static bool learned_neutral;
 static emg_detector_diagnostics learned_diagnostics;
 static emg_detection_config detection_configs[2];
 static struct {
@@ -496,6 +497,7 @@ static void processing_task(void *unused)
                                                       learned_extension);
                     learned_decision =
                         (emg_profile_decision){true, velocity, (uint64_t)esp_timer_get_time()};
+                    learned_neutral = learned.result.command == 0;
                     record = (emg_detection_record){
                         learned.result.time_us, learned.result.frames, learned.result.command,
                         learned.result.command != 0 ? 1u : 0u, velocity};
@@ -916,7 +918,7 @@ static emg_profile_decision profile_decision(unsigned b, uint64_t now)
     };
 }
 
-emg_profile_decision emg_profile_latest(void)
+emg_profile_decision emg_profile_control(bool *neutral)
 {
     uint64_t now = (uint64_t)esp_timer_get_time();
     portENTER_CRITICAL(&state_lock);
@@ -935,8 +937,16 @@ emg_profile_decision emg_profile_latest(void)
                                            profile_velocity_minimum)
                      : profile_decision(profile_board_mask == 2, now);
     }
+    if (neutral) {
+        *neutral = learned_kind >= 8 && result.valid && learned_neutral;
+    }
     portEXIT_CRITICAL(&state_lock);
     return result;
+}
+
+emg_profile_decision emg_profile_latest(void)
+{
+    return emg_profile_control(NULL);
 }
 
 emg_detector_diagnostics emg_detector_status(void)

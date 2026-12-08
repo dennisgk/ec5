@@ -116,6 +116,8 @@ static inline emg_profile_decision emg_profile_combine(emg_profile_decision a,
 uint8_t emg_profile_apply(const emg_profile_config *profile);
 uint8_t emg_profile_apply_raw(const emg_profile_config *profile);
 emg_profile_decision emg_profile_latest(void);
+// Neutral is reported only for fresh dual-network decisions (types 8–12).
+emg_profile_decision emg_profile_control(bool *neutral);
 typedef struct {
     uint8_t kind;
     bool ready;
